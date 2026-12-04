@@ -29,6 +29,7 @@ const ESSENCIAIS = [
 // Bons de ter; se algum faltar, a instalação segue.
 const EXTRAS = [
   'vendor/jsQR.js',
+  'vendor/qrcode.js',
   'icons/favicon.png',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

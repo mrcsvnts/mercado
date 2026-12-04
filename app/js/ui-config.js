@@ -1,6 +1,6 @@
 // Ajustes (#sConfig), tema e a tela de boas-vindas do primeiro acesso.
 
-import { $, esc, ic, toast, pedir, abrirFolha, pref, salvarPref, vibrar, compartilhar, copiar, haQuanto, VERSAO } from './util.js';
+import { $, esc, ic, toast, pedir, abrirFolha, pref, salvarPref, vibrar, compartilhar, copiar, carregarScript, haQuanto, VERSAO } from './util.js';
 import { S, enviar, aoMudar, eu, definirEu, pendentes, status, sair, ultimaSincronia, sincronizar } from './store.js';
 import { chamar, conexao, salvarConexao, lerCodigo, linkConvite } from './api.js';
 import { atualizarTela } from './ui-lista.js';
@@ -31,7 +31,9 @@ function desenha() {
     <div class="form">
       <div class="f"><button type="button" class="lk" id="gConv">Enviar convite para outro celular</button></div>
       <div class="f"><button type="button" class="lk" id="gCopia">Copiar link do convite</button></div>
+      <div class="f"><button type="button" class="lk" id="gQr">Mostrar QR code do convite</button></div>
     </div>
+    <div id="gQrBox" hidden style="background:#fff;border-radius:16px;padding:12px;margin:12px auto 0;max-width:300px"></div>
     <p class="note">Quem abrir o link entra na lista de vocês. Mande só para quem é de casa.</p>
 
     <div class="lbl">Durante a compra</div>
@@ -79,6 +81,17 @@ function desenha() {
     else if (r === 'falhou') toast('Não consegui compartilhar o convite.');
   };
   $('gCopia').onclick = async () => toast((await copiar(linkConvite())) ? 'Link do convite copiado.' : 'Não consegui copiar o link.');
+  $('gQr').onclick = async () => {
+    const box = $('gQrBox');
+    if (!box.hidden) { box.hidden = true; box.innerHTML = ''; $('gQr').textContent = 'Mostrar QR code do convite'; return; }
+    try {
+      if (!window.qrcode) await carregarScript('vendor/qrcode.js');
+      const qr = window.qrcode(0, 'M'); qr.addData(linkConvite()); qr.make();
+      box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
+      box.hidden = false; $('gQr').textContent = 'Esconder QR code';
+      box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch (_) { toast('Não consegui montar o QR code.'); }
+  };
   $('gTela').onchange = () => { salvarPref('tela', $('gTela').checked ? '1' : '0'); atualizarTela(); };
   $('gVib').onchange = () => { salvarPref('vibra', $('gVib').checked ? '1' : '0'); vibrar(20); };
   $('gTema').onclick = e => {
