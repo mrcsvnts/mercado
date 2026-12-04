@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1B9E4B">
+<title>Mercado</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:grid;place-items:center;background:#f2f2f7;color:#1c1c1e;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-size:17px;line-height:1.45;-webkit-tap-highlight-color:transparent}
+  main{max-width:340px;padding:32px 24px;text-align:center}
+  svg{width:72px;height:72px;color:#1B9E4B}
+  h1{font-size:22px;margin:18px 0 8px}
+  p{margin:0;color:#6c6c70}
+  button{margin-top:26px;width:100%;font:inherit;font-weight:600;color:#fff;background:#1B9E4B;
+    border:0;border-radius:14px;padding:15px;cursor:pointer}
+  button:active{opacity:.8}
+  button:disabled{opacity:.5}
+  small{display:block;margin-top:14px;color:#8e8e93;font-size:13px;min-height:18px}
+  @media (prefers-color-scheme: dark){
+    body{background:#000;color:#fff} p{color:#98989f}
+  }
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/><path d="M3 3l18 18"/>
+  </svg>
+  <h1>Sem internet na primeira abertura</h1>
+  <p>O app precisa de conexão só na primeira vez. Conecte o celular e toque em Tentar de novo. Depois disso a lista funciona mesmo sem sinal.</p>
+  <button id="de-novo" type="button">Tentar de novo</button>
+  <small id="aviso" role="status"></small>
+</main>
+<script>
+  // O fluxo do APK troca __APP_URL__ pelo endereço do app no GitHub Pages.
+  var destino = '__APP_URL__';
+  if (destino.indexOf('__') === 0) destino = './';
+  var botao = document.getElementById('de-novo');
+  var aviso = document.getElementById('aviso');
+  var ultima = 0;
+  function tentar(manual) {
+    if (Date.now() - ultima < 1500) return;
+    ultima = Date.now();
+    if (navigator.onLine === false) {
+      if (manual) aviso.textContent = 'Ainda sem conexão. Ligue o Wi-Fi ou os dados móveis.';
+      return;
+    }
+    botao.disabled = true;
+    aviso.textContent = 'Abrindo…';
+    location.replace(destino);
+  }
+  botao.addEventListener('click', function () { tentar(true); });
+  window.addEventListener('online', function () { tentar(false); });
+</script>
+</body>
+</html>

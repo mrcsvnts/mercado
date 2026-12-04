@@ -1,0 +1,236 @@
+name: APK
+
+# Gera o APK Android: uma casca (Capacitor) que abre o app publicado no GitHub Pages.
+# Não existe projeto Android versionado: tudo é montado na hora, na pasta build-apk/.
+#
+# Assinatura:
+#   - com os secrets ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD e ANDROID_KEY_ALIAS
+#     (e, se a senha da chave for outra, ANDROID_KEY_PASSWORD), assina com a sua chave;
+#   - sem eles, usa uma chave criada aqui e guardada no cache do Actions. Enquanto o
+#     cache existir a assinatura é a mesma e o APK novo instala por cima do antigo.
+#
+# Opcional: variável de repositório APP_URL para apontar o APK para outro endereço
+# (domínio próprio, por exemplo). Sem ela: https://<dono>.github.io/<repositório>/
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: false
+
+env:
+  CAPACITOR: '7.6.11'
+  SHARP: '0.35.6'
+  COR_FUNDO: '#1B9E4B'
+  TEM_CHAVE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7.0.1
+
+      - name: Node 22
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+
+      - name: Java 21
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0'
+
+      - name: Endereço, identificador e versão
+        id: info
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          DONO="${GITHUB_REPOSITORY_OWNER,,}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          URL="${APP_URL:-https://${DONO}.github.io/${REPO}/}"
+          case "$URL" in */) ;; *) URL="${URL}/" ;; esac
+          case "$URL" in https://*) ;; *) echo "::error::O endereço do app tem de começar com https://"; exit 1 ;; esac
+
+          # io.github.<dono>.<repositório>, só com o que um pacote Java aceita.
+          # Cada trecho tem de começar com letra (o Capacitor e o Android recusam dígito ou "_" no início).
+          parte() { local s; s="$(printf '%s' "${1,,}" | sed -E 's/[^a-z0-9_]+/_/g')"; case "$s" in [a-z]*) ;; *) s="x$s" ;; esac; printf '%s' "$s"; }
+          APP_ID="io.github.$(parte "$DONO").$(parte "$REPO")"
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            NOME="$(printf '%s' "${REF_NAME#v}" | sed -E 's/[^0-9A-Za-z.+-]+//g')"
+          else
+            NOME="1.0.${RUN_NUMBER}"
+          fi
+          [ -n "$NOME" ] || NOME="1.0.${RUN_NUMBER}"
+
+          {
+            echo "url=$URL"
+            echo "app_id=$APP_ID"
+            echo "version_name=$NOME"
+            echo "version_code=$RUN_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+          echo "Endereço: $URL · pacote: $APP_ID · versão: $NOME ($RUN_NUMBER)"
+
+      - name: Montar o projeto Capacitor
+        env:
+          URL: ${{ steps.info.outputs.url }}
+          APP_ID: ${{ steps.info.outputs.app_id }}
+          VERSION_NAME: ${{ steps.info.outputs.version_name }}
+          VERSION_CODE: ${{ steps.info.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          mkdir -p build-apk/www
+          cd build-apk
+
+          # Página mínima que vai dentro do APK: aparece só se a primeira abertura for sem internet.
+          node -e '
+            const fs = require("fs");
+            const html = fs.readFileSync("../apk/offline.html", "utf8").split("__APP_URL__").join(process.env.URL);
+            fs.writeFileSync("www/offline.html", html);
+            fs.writeFileSync("www/index.html", html);
+            fs.writeFileSync("package.json", JSON.stringify({ name: "mercado-apk", version: "1.0.0", private: true }, null, 2));
+            fs.writeFileSync("capacitor.config.json", JSON.stringify({
+              appId: process.env.APP_ID,
+              appName: "Mercado",
+              webDir: "www",
+              server: { url: process.env.URL, cleartext: false, errorPath: "offline.html" },
+              android: { backgroundColor: process.env.COR_FUNDO },
+            }, null, 2));
+          '
+          cat capacitor.config.json
+
+          # @capacitor/app: sem ele o Voltar do Android sai do app em vez de voltar no histórico
+          # da página (é assim que o app fecha as folhas). Vem antes do "cap add", que o registra sozinho.
+          npm install --save-exact --no-audit --no-fund \
+            "@capacitor/core@${CAPACITOR}" "@capacitor/cli@${CAPACITOR}" "@capacitor/android@${CAPACITOR}" \
+            "@capacitor/app@^7" \
+            "sharp@${SHARP}"
+
+          npx cap add android
+
+          # Permissões, versão, assinatura, ícones e tela de abertura.
+          node ../apk/preparar-android.mjs ../app/icons "$VERSION_CODE" "$VERSION_NAME"
+          npx cap sync android
+
+      - name: Chave dos secrets
+        if: env.TEM_CHAVE == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/chave"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/chave/assinatura.jks"
+          echo "MERCADO_KEYSTORE=$RUNNER_TEMP/chave/assinatura.jks" >> "$GITHUB_ENV"
+          echo "ASSINATURA=chave do repositório (secrets)" >> "$GITHUB_ENV"
+
+      - name: Chave do cache (sem secrets)
+        if: env.TEM_CHAVE != 'true'
+        uses: actions/cache@v6.1.0
+        with:
+          path: .chave-ci
+          key: mercado-chave-ci-v1
+
+      - name: Criar a chave do cache se ainda não existe
+        if: env.TEM_CHAVE != 'true'
+        env:
+          RAMO_PADRAO: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          mkdir -p .chave-ci
+          # O cache de uma tag só é visto por aquela tag; o da branch padrão é visto por todas.
+          # Por isso a chave só pode nascer na branch padrão: senão cada tag criaria outra assinatura.
+          if [ ! -f .chave-ci/mercado-ci.keystore ] && [ "$GITHUB_REF_NAME" != "$RAMO_PADRAO" ]; then
+            echo "::error::Sem chave de assinatura no cache da branch ${RAMO_PADRAO}. Rode uma vez Actions > APK > Run workflow na branch ${RAMO_PADRAO} (ou configure os secrets ANDROID_KEYSTORE_*) antes de gerar por tag."
+            exit 1
+          fi
+          if [ ! -f .chave-ci/mercado-ci.keystore ]; then
+            keytool -genkeypair -noprompt \
+              -keystore .chave-ci/mercado-ci.keystore -storetype PKCS12 \
+              -alias mercado -keyalg RSA -keysize 2048 -validity 10950 \
+              -storepass mercado-ci -keypass mercado-ci \
+              -dname "CN=Mercado, O=Mercado"
+            echo "::warning::Chave de assinatura nova criada e guardada no cache. Se o cache for apagado, o próximo APK só instala depois de desinstalar o anterior. Para uma chave definitiva, configure os secrets ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD e ANDROID_KEY_ALIAS."
+          fi
+          echo "MERCADO_KEYSTORE=$GITHUB_WORKSPACE/.chave-ci/mercado-ci.keystore" >> "$GITHUB_ENV"
+          echo "ASSINATURA=chave guardada no cache do Actions" >> "$GITHUB_ENV"
+
+      - name: Compilar o APK
+        working-directory: build-apk/android
+        env:
+          MERCADO_KEYSTORE_PASSWORD: ${{ env.TEM_CHAVE == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || 'mercado-ci' }}
+          MERCADO_KEY_ALIAS: ${{ env.TEM_CHAVE == 'true' && secrets.ANDROID_KEY_ALIAS || 'mercado' }}
+          MERCADO_KEY_PASSWORD: ${{ env.TEM_CHAVE == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/mercado.apk"
+
+      - name: Conferir a assinatura
+        id: conf
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(ls -1 "$SDK"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --print-certs mercado.apk | tee assinatura.txt
+          DIGITAL="$(grep -m1 "SHA-256" assinatura.txt | sed -E "s/.*: *//" || true)"
+          echo "digital=$DIGITAL" >> "$GITHUB_OUTPUT"
+          ls -l mercado.apk
+
+      - name: Guardar o APK como artefato
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mercado-apk
+          path: mercado.apk
+          if-no-files-found: error
+
+      - name: Publicar no Release "apk"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          URL: ${{ steps.info.outputs.url }}
+          VERSION_NAME: ${{ steps.info.outputs.version_name }}
+          VERSION_CODE: ${{ steps.info.outputs.version_code }}
+          DIGITAL: ${{ steps.conf.outputs.digital }}
+        run: |
+          set -euo pipefail
+          {
+            echo "APK do Mercado para Android. Baixe o arquivo **mercado.apk** abaixo e abra no celular."
+            echo
+            echo "- Versão: ${VERSION_NAME} (${VERSION_CODE})"
+            echo "- Gerado em: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Abre: ${URL}"
+            echo "- Assinatura: ${ASSINATURA}"
+            echo "- SHA-256 do certificado: ${DIGITAL}"
+          } > notas.md
+          if gh release view apk > /dev/null 2>&1; then
+            gh release edit apk --title "Mercado para Android (APK)" --notes-file notas.md
+          else
+            gh release create apk --title "Mercado para Android (APK)" --notes-file notas.md --target "$GITHUB_SHA"
+          fi
+          gh release upload apk mercado.apk --clobber
+          {
+            echo "### APK pronto"
+            echo
+            cat notas.md
+            echo
+            echo "Baixar: https://github.com/${GH_REPO}/releases/download/apk/mercado.apk"
+          } >> "$GITHUB_STEP_SUMMARY"

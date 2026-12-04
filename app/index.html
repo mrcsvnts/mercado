@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-pele="m3">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mercado</title>
+<meta name="description" content="Lista de compras da casa, ao vivo nos dois celulares.">
+<meta name="theme-color" content="#f6fbf2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101510" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mercado">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/m3-cores.css">
+<link rel="stylesheet" href="css/m3.css">
+<link rel="stylesheet" href="css/ios.css">
+<script>
+// Antes de pintar a tela: tema e cor escolhidos em Ajustes, e a pele (visual) do app.
+// Pele automática: iPhone, iPad e iPod usam o visual iOS; Android e computador, Material 3. Ver js/pele.js.
+(function(){var d=document.documentElement,n=navigator,u=n.userAgent||'',g=function(k){try{return localStorage.getItem('mercado:'+k)}catch(e){return null}},t=g('tema'),p=g('pele'),c=g('cor');
+if(t==='claro'||t==='escuro')d.dataset.theme=t==='claro'?'light':'dark';
+d.dataset.pele=p==='m3'||p==='ios'?p:(/iPhone|iPad|iPod/.test(u)||(/Macintosh/.test(u)&&n.maxTouchPoints>1))?'ios':'m3';
+if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
+</script>
+</head>
+<body>
+
+<!-- BOAS-VINDAS (primeiro acesso) -->
+<div class="view boas" id="vBoas" hidden>
+  <div class="boas-logo" aria-hidden="true">🛒</div>
+  <h1>Mercado</h1>
+  <p class="boas-txt">A lista de compras da casa, ao vivo nos dois celulares. Quando um pega um item, o outro vê na hora.</p>
+  <div class="lbl">Como você se chama?</div>
+  <div class="form"><div class="f"><input id="bNome" placeholder="Seu nome" autocomplete="given-name" autocapitalize="words" maxlength="20" enterkeyhint="next"></div></div>
+  <div class="lbl">Código de conexão</div>
+  <div class="form"><div class="f"><textarea id="bCod" rows="3" placeholder="Cole aqui o código ou o link do convite" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div></div>
+  <p class="note">Quem configurou a lista manda o convite pelo app, em Ajustes › Convidar. Abrindo o link do convite, o código já vem preenchido.</p>
+  <div class="warn red" id="bErro" role="alert" hidden></div>
+  <button class="big" id="bEntrar" type="button">Entrar na lista</button>
+</div>
+
+<!-- LISTA -->
+<div class="view" id="vLista">
+  <div class="nav" data-nav>
+    <button class="navbtn" id="btnCupom" type="button" aria-label="Ler cupom fiscal"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 8h3v3H8zM13 13h3v3h-3zM13 8h3M8 13v3h3"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9.5 6.5v3h-3v-3h3M11 5H5v6h6V5zm-1.5 9.5v3h-3v-3h3M11 13H5v6h6v-6zm6.5-6.5v3h-3v-3h3M19 5h-6v6h6V5zm-6 8h1.5v1.5H13V13zm1.5 1.5H16V16h-1.5v-1.5zM16 13h1.5v1.5H16V13zm-3 3h1.5v1.5H13V16zm1.5 1.5H16V19h-1.5v-1.5zM16 16h1.5v1.5H16V16zm1.5-1.5H19V16h-1.5v-1.5zm0 3H19V19h-1.5v-1.5zM22 7h-2V4h-3V2h5v5zm0 15v-5h-2v3h-3v2h5zM2 22h5v-2H4v-3H2v5zM2 2v5h2V4h3V2H2z"/></svg></button>
+    <span class="mini">Mercado</span>
+    <button class="navbtn so-m3" id="btnAtivTop" type="button" aria-label="Atividade recente"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg></button>
+    <button class="navbtn r" id="btnConfig" type="button" aria-label="Ajustes"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.900 2.900l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.500V21a2 2 0 1 1-4 0v-.1a1.700 1.700 0 0 0-1-1.500 1.700 1.700 0 0 0-1.800.300l-.100.100a2 2 0 1 1-2.900-2.900l.1-.1a1.700 1.700 0 0 0 .300-1.800 1.700 1.700 0 0 0-1.500-1H3a2 2 0 1 1 0-4h.1a1.700 1.700 0 0 0 1.500-1 1.700 1.700 0 0 0-.300-1.800l-.100-.100a2 2 0 1 1 2.900-2.900l.1.1a1.700 1.700 0 0 0 1.800.300h.1a1.700 1.700 0 0 0 1-1.500V3a2 2 0 1 1 4 0v.1a1.700 1.700 0 0 0 1 1.500 1.700 1.700 0 0 0 1.800-.300l.100-.100a2 2 0 1 1 2.900 2.900l-.1.1a1.700 1.700 0 0 0-.300 1.800v.1a1.700 1.700 0 0 0 1.500 1H21a2 2 0 1 1 0 4h-.1a1.700 1.700 0 0 0-1.500 1z"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.43 12.98c.04-.32.07-.64.07-.98 0-.34-.03-.66-.07-.98l2.11-1.65c.19-.15.24-.42.12-.64l-2-3.46c-.09-.16-.26-.25-.44-.25-.06 0-.12.01-.17.03l-2.49 1c-.52-.4-1.08-.73-1.69-.98l-.38-2.65C14.46 2.18 14.25 2 14 2h-4c-.25 0-.46.18-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1c-.06-.02-.12-.03-.18-.03-.17 0-.34.09-.43.25l-2 3.46c-.13.22-.07.49.12.64l2.11 1.65c-.04.32-.07.65-.07.98 0 .33.03.66.07.98l-2.11 1.65c-.19.15-.24.42-.12.64l2 3.46c.09.16.26.25.44.25.06 0 .12-.01.17-.03l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.06.02.12.03.18.03.17 0 .34-.09.43-.25l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.65zm-1.98-1.71c.04.31.05.52.05.73 0 .21-.02.43-.05.73l-.14 1.13.89.7 1.08.84-.7 1.21-1.27-.51-1.04-.42-.9.68c-.43.32-.84.56-1.25.73l-1.06.43-.16 1.13-.2 1.35h-1.4l-.19-1.35-.16-1.13-1.06-.43c-.43-.18-.83-.41-1.23-.71l-.91-.7-1.06.43-1.27.51-.7-1.21 1.08-.84.89-.7-.14-1.13c-.03-.31-.05-.54-.05-.74s.02-.43.05-.73l.14-1.13-.89-.7-1.08-.84.7-1.21 1.27.51 1.04.42.9-.68c.43-.32.84-.56 1.25-.73l1.06-.43.16-1.13.2-1.35h1.39l.19 1.35.16 1.13 1.06.43c.43.18.83.41 1.23.71l.91.7 1.06-.43 1.27-.51.7 1.21-1.07.85-.89.7.14 1.13zM12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm0 6c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg></button>
+    <button class="navbtn so-m3" id="btnMais" type="button" aria-label="Mais opções" aria-haspopup="menu" aria-expanded="false"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg></button>
+  </div>
+  <h1>Mercado</h1>
+  <div class="sub"><span class="dot busy" id="dot"></span><span id="syncTxt">Carregando…</span></div>
+  <div class="sub pres" id="pres" hidden></div>
+  <div id="pend"></div>
+  <div id="fechada" hidden></div>
+  <div id="aberta">
+    <div class="busca" id="busca">
+      <div class="campo">
+        <svg class="lupa ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/></svg><svg class="ic-m3 lupa" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        <input id="q" type="search" placeholder="Adicionar ou buscar" aria-label="Adicionar ou buscar item" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
+        <button type="button" id="qLimpa" aria-label="Limpar" hidden><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
+        <button type="button" id="qMic" aria-label="Ditar" aria-pressed="false" hidden><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11a6.500 6.500 0 0 0 13 0M12 17.500V21"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg></button>
+      </div>
+    </div>
+    <div id="sug" hidden></div>
+    <div class="card compra mt">
+      <div class="top"><b class="num" id="cProg">…</b><span class="val num" id="cVal"></span></div>
+      <div class="prog" role="progressbar" aria-label="Itens pegos" aria-valuemin="0" aria-valuemax="100" id="cProgBar"><i id="cBar"></i><i class="nt" id="cBarNt"></i></div>
+      <div class="resumo num" id="cRes"></div>
+      <div class="acts"><button class="btn" id="btnFin" type="button" disabled>Finalizar compra</button><button class="btn soft" id="btnLimpar" type="button">Limpar</button></div>
+    </div>
+    <div class="tools">
+      <button type="button" id="btnModo" aria-pressed="false"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2.500l2.200 11h10.600l2-8H6.500"/><circle cx="9.500" cy="19" r="1.400"/><circle cx="17" cy="19" r="1.400"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6h-2c0-2.76-2.24-5-5-5S7 3.24 7 6H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-7-3c1.66 0 3 1.34 3 3H9c0-1.66 1.34-3 3-3zm7 17H5V8h14v12zm-7-8c-1.66 0-3-1.34-3-3H7c0 2.76 2.24 5 5 5s5-2.24 5-5h-2c0 1.66-1.34 3-3 3z"/></svg><span>Modo compra</span></button>
+      <button type="button" id="btnShare"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 7.500L12 4l4 3.500M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></svg><span>Enviar lista</span></button>
+      <button type="button" id="btnAtiv" class="so-ios"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Atividade</span></button>
+    </div>
+    <div id="corpo">
+      <div class="seg" role="group" aria-label="Filtro"><button id="fTudo" type="button" aria-pressed="true">Tudo</button><button id="fFalta" type="button" aria-pressed="false">Falta pegar</button></div>
+      <main id="list"></main>
+    </div>
+  </div>
+  <button class="fab so-m3" id="fab" type="button" aria-label="Adicionar item"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg><span>Adicionar</span></button>
+  <div class="menu so-m3" id="menuTopo" role="menu" aria-label="Mais opções" hidden>
+    <button type="button" role="menuitem" id="mShare"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></svg><span>Enviar lista</span></button>
+    <button type="button" role="menuitem" id="mLimpar" data-modo="limpar"><svg class="ic-m3 m-limpar" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><svg class="ic-m3 m-fechar" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg><span>Limpar marcações</span></button>
+  </div>
+</div>
+
+<!-- HISTÓRICO -->
+<div class="view" id="vHist" hidden>
+  <div class="nav" data-nav><span class="navbtn"></span><span class="mini">Histórico</span><span class="navbtn"></span></div>
+  <h1>Histórico</h1>
+  <div class="sub" id="hSub"></div>
+  <main id="hist"></main>
+</div>
+
+<!-- RELATÓRIOS -->
+<div class="view" id="vRel" hidden>
+  <div class="nav" data-nav><span class="navbtn"></span><span class="mini">Relatórios</span><span class="navbtn"></span></div>
+  <h1>Relatórios</h1>
+  <main id="rel"></main>
+</div>
+
+<nav class="tabs" role="tablist" aria-label="Telas">
+  <button role="tab" type="button" aria-selected="true" data-tab="vLista"><span class="tab-ic"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg><svg class="ic-m3 of" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.55 13c.75 0 1.41-.41 1.75-1.03l3.58-6.49c.37-.66-.11-1.48-.87-1.48H5.21l-.94-2H1v2h2l3.6 7.59-1.35 2.44C4.52 15.37 5.48 17 7 17h12v-2H7l1.1-2h7.45zM6.16 6h12.15l-2.76 5H8.53L6.16 6zM7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/></svg><svg class="ic-m3 fi" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49c.08-.14.12-.31.12-.48 0-.55-.45-1-1-1H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/></svg></span><span class="tab-t">Lista</span></button>
+  <button role="tab" type="button" aria-selected="false" data-tab="vHist"><span class="tab-ic"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><svg class="ic-m3 of" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.5 3.5L18 2l-1.5 1.5L15 2l-1.5 1.5L12 2l-1.5 1.5L9 2 7.5 3.5 6 2 4.5 3.5 3 2v20l1.5-1.5L6 22l1.5-1.5L9 22l1.5-1.5L12 22l1.5-1.5L15 22l1.5-1.5L18 22l1.5-1.5L21 22V2l-1.5 1.5zM19 19.09H5V4.91h14v14.18zM6 15h12v2H6zm0-4h12v2H6zm0-4h12v2H6z"/></svg><svg class="ic-m3 fi" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 17H6v-2h12v2zm0-4H6v-2h12v2zm0-4H6V7h12v2zM3 22l1.5-1.5L6 22l1.5-1.5L9 22l1.5-1.5L12 22l1.5-1.5L15 22l1.5-1.5L18 22l1.5-1.5L21 22V2l-1.5 1.5L18 2l-1.5 1.5L15 2l-1.5 1.5L12 2l-1.5 1.5L9 2 7.5 3.5 6 2 4.5 3.5 3 2v20z"/></svg></span><span class="tab-t">Histórico</span></button>
+  <button role="tab" type="button" aria-selected="false" data-tab="vRel"><span class="tab-ic"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><svg class="ic-m3 of" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4zm2 2H5V5h14v14zm0-16H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg><svg class="ic-m3 fi" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg></span><span class="tab-t">Relatórios</span></button>
+</nav>
+
+<div class="shade" id="shade"></div>
+
+<section class="sheet" id="sItem" aria-label="Item">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Cancelar</button><b id="iTit">Novo item</b><button class="navbtn r" type="button" id="iOk">Salvar</button></header>
+  <div class="content">
+    <div class="form"><div class="f"><input id="iNome" class="bigname" placeholder="Nome do item" aria-label="Nome do item" autocomplete="off" autocapitalize="sentences" maxlength="60"></div></div>
+    <div id="iAgoraBox">
+      <div class="lbl">Nesta compra</div>
+      <div class="form">
+        <div class="f"><span>Quantidade<small>Só para esta ida ao mercado. 0 = não precisa agora.</small></span>
+          <div class="step"><button type="button" data-step="qtd" data-d="-1" aria-label="Menos">−</button><input id="iQtd" inputmode="decimal" aria-label="Quantidade nesta compra"><button type="button" data-step="qtd" data-d="1" aria-label="Mais">+</button></div></div>
+        <label class="f" id="iFaltaBox"><span>Não tinha no mercado<small>Fica riscado em laranja e aparece no resumo ao finalizar.</small></span><input type="checkbox" class="chave" id="iFalta"></label>
+      </div>
+    </div>
+    <div class="lbl">De costume</div>
+    <div class="form">
+      <div class="f"><span>Quantidade<small>O que vocês costumam comprar. Volta a ser essa depois de finalizar.</small></span>
+        <div class="step"><button type="button" data-step="padrao" data-d="-1" aria-label="Menos">−</button><input id="iPad" inputmode="decimal" aria-label="Quantidade de costume"><button type="button" data-step="padrao" data-d="1" aria-label="Mais">+</button></div></div>
+      <div class="units" id="iUn" role="group" aria-label="Unidade"></div>
+    </div>
+    <div class="lbl">Preço e observação</div>
+    <div class="form">
+      <div class="f"><span>Preço por unidade</span><input id="iPreco" class="r num" inputmode="decimal" placeholder="R$ 0,00" aria-label="Preço por unidade" style="max-width:130px"></div>
+      <div class="f"><input id="iObs" placeholder="Observação (ex.: marca, tamanho)" aria-label="Observação" autocomplete="off" maxlength="80"></div>
+    </div>
+    <div class="lbl">Seção<span class="auto" id="iAuto" hidden>· escolhida pelo nome, toque para trocar</span></div>
+    <div class="tiles" id="iSec"></div>
+    <button class="big red" id="iDel" type="button" hidden>Apagar item da lista</button>
+  </div>
+</section>
+
+<section class="sheet" id="sFin" aria-label="Finalizar compra">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Cancelar</button><b>Finalizar compra</b><button class="navbtn r" type="button" id="fOk">Salvar</button></header>
+  <div class="content" id="fBody"></div>
+</section>
+
+<section class="sheet" id="sCupom" aria-label="Cupom fiscal">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Cancelar</button><b>Cupom fiscal</b><button class="navbtn r" type="button" id="cOk" hidden>Salvar</button></header>
+  <div class="content" id="cBody"></div>
+</section>
+
+<section class="sheet" id="sCompra" aria-label="Compra">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Fechar</button><b id="dTit">Compra</b><span class="navbtn"></span></header>
+  <div class="content" id="dBody"></div>
+</section>
+
+<section class="sheet" id="sAtiv" aria-label="Atividade recente">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Fechar</button><b>Atividade recente</b><span class="navbtn"></span></header>
+  <div class="content" id="aBody"></div>
+</section>
+
+<section class="sheet" id="sConfig" aria-label="Ajustes">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Fechar</button><b>Ajustes</b><span class="navbtn"></span></header>
+  <div class="content" id="gBody"></div>
+</section>
+
+<input type="file" id="foto" accept="image/*" capture="environment" hidden>
+<datalist id="dlMerc"></datalist>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<div class="confirm" id="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confTxt" hidden><div class="alert"><p id="confTxt"></p><div><button id="confNo" type="button">Cancelar</button><button id="confYes" type="button">OK</button></div></div></div>
+
+<noscript><p style="padding:24px;font-family:sans-serif">O Mercado precisa de JavaScript ligado para funcionar.</p></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,423 @@
+// Cupom fiscal (NFC-e): lê o QR ao vivo pela câmera, por foto ou por link colado,
+// busca os produtos na SEFAZ (pelo servidor da lista), deixa revisar e salva a compra no histórico.
+
+import { $, esc, brl, n2, dataLonga, toast, erro, vibrar, abrirFolha, fecharFolha, folhaAberta, carregarScript } from './util.js';
+import { chamar } from './api.js';
+import { S, enviar, sincronizar, substituirEstado, status } from './store.js';
+import { invalidarHistorico } from './ui-hist.js';
+import { ico } from './icones.js';
+
+let nota = null;          // cupom em revisão
+let passo = 0;            // muda a cada troca de tela; respostas atrasadas de uma tela antiga são ignoradas
+let ligado = false;
+
+const semRede = () => navigator.onLine === false || status() === 'offline';
+const ehLink = t => /^https?:\/\/\S+$/i.test(String(t || '').trim());
+const temCamera = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
+function espera(texto) {
+  pararCamera();
+  $('cOk').hidden = true;
+  $('cBody').innerHTML = `<div class="spin"><i></i>${esc(texto)}</div>`;
+}
+
+/* ---------- jsQR (reserva para quando o aparelho não tem leitor nativo) ---------- */
+let pJsQR = null;
+function jsqr() {
+  if (typeof globalThis.jsQR === 'function') return Promise.resolve(globalThis.jsQR);
+  if (!pJsQR) {
+    pJsQR = carregarScript('vendor/jsQR.js').then(() => {
+      if (typeof globalThis.jsQR !== 'function') throw new Error('Leitor de QR indisponível.');
+      return globalThis.jsQR;
+    }).catch(e => { pJsQR = null; throw e; });
+  }
+  return pJsQR;
+}
+
+let pNativo = null;
+// Leitor de QR do próprio aparelho (BarcodeDetector), quando existe.
+function nativo() {
+  if (!pNativo) {
+    pNativo = (async () => {
+      if (!('BarcodeDetector' in globalThis)) return null;
+      try {
+        const f = await globalThis.BarcodeDetector.getSupportedFormats();
+        return f.includes('qr_code') ? new globalThis.BarcodeDetector({ formats: ['qr_code'] }) : null;
+      } catch (_) { return null; }
+    })();
+  }
+  return pNativo;
+}
+
+/* ---------- câmera ao vivo ---------- */
+const cam = { stream: null, video: null, timer: 0, id: 0, tocha: false };
+
+function pararCamera() {
+  cam.id++;
+  clearTimeout(cam.timer); cam.timer = 0;
+  if (cam.stream) { try { cam.stream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+  if (cam.video) { try { cam.video.pause(); cam.video.srcObject = null; } catch (_) {} }
+  cam.stream = null; cam.video = null; cam.tocha = false;
+}
+
+function motivoCamera(e) {
+  const n = (e && e.name) || '';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'A câmera está bloqueada para este app. Libere a câmera nas permissões do celular ou use uma das opções abaixo.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Não achei câmera neste aparelho. Use uma das opções abaixo.';
+  if (n === 'NotReadableError') return 'A câmera está em uso por outro app. Feche o outro app ou use uma das opções abaixo.';
+  return 'Não consegui abrir a câmera. Use uma das opções abaixo.';
+}
+
+async function abrirCamera() {
+  pararCamera();
+  nota = null; passo++;
+  const meu = passo, id = cam.id;
+  $('cOk').hidden = true;
+  $('cBody').innerHTML = `
+    ${semRede() ? '<div class="warn laranja">Sem internet agora. Pode ler o QR mesmo assim: o app guarda o cupom e importa quando a conexão voltar.</div>' : ''}
+    <div class="qr-cam" id="cCam">
+      <video id="cVideo" playsinline muted autoplay aria-label="Imagem da câmera"></video>
+      <div class="qr-mira" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <button type="button" class="qr-tocha" id="cTocha" aria-pressed="false" hidden>${ico('lanterna')}<span>Lanterna</span></button>
+      <div class="qr-dica" id="cDica" role="status">Abrindo a câmera…</div>
+    </div>
+    <p class="note">Aponte para o QR code do cupom. Ele é lido sozinho; não precisa tirar foto.</p>
+    <button type="button" class="big ghost" id="cGal">Escolher foto</button>
+    <button type="button" class="big ghost" id="cColar">Colar o link</button>`;
+  $('cGal').onclick = escolherFoto;
+  $('cColar').onclick = () => inicio();
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+  } catch (e) {
+    if (meu === passo) inicio(motivoCamera(e), { vermelho: true });
+    return;
+  }
+  // Fechou a folha ou trocou de tela enquanto o celular pedia a permissão: solta a câmera na hora.
+  if (meu !== passo || id !== cam.id || folhaAberta() !== 'sCupom' || !$('cVideo')) {
+    stream.getTracks().forEach(t => t.stop());
+    return;
+  }
+  const video = $('cVideo');
+  cam.stream = stream; cam.video = video;
+  video.srcObject = stream;
+  try { await video.play(); } catch (_) {}
+  if (id !== cam.id) return;
+  $('cDica').textContent = 'Aponte para o QR code do cupom';
+
+  // Lanterna, só se a câmera tiver.
+  const track = stream.getVideoTracks()[0];
+  let caps = {};
+  try { caps = (track.getCapabilities && track.getCapabilities()) || {}; } catch (_) {}
+  if (caps.torch) {
+    const b = $('cTocha');
+    b.hidden = false;
+    b.onclick = async () => {
+      const liga = !cam.tocha;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: liga }] });
+        cam.tocha = liga; b.setAttribute('aria-pressed', String(liga));
+      } catch (_) { toast('Não consegui ligar a lanterna.'); }
+    };
+  }
+
+  const det = await nativo();
+  let leitor = null;
+  if (!det) {
+    try { leitor = await jsqr(); }
+    catch (_) { if (id === cam.id) inicio('Não consegui carregar o leitor de QR. Escolha uma foto ou cole o link.', { vermelho: true }); return; }
+  }
+  if (id !== cam.id) return;
+
+  const tela = document.createElement('canvas');
+  const ctx2 = tela.getContext('2d', { willReadFrequently: true });
+  let avisouOutro = 0, volta = 0;
+
+  const olhar = async () => {
+    if (id !== cam.id) return;
+    let texto = '';
+    try {
+      if (video.readyState >= 2 && video.videoWidth) {
+        if (det) {
+          const r = await det.detect(video);
+          if (r && r.length) texto = r[0].rawValue || '';
+        } else {
+          // Alterna entre o quadro inteiro e o miolo ampliado (QR de cupom é denso e costuma ficar pequeno).
+          const vw = video.videoWidth, vh = video.videoHeight, miolo = volta++ % 2 === 1;
+          const lado = Math.min(vw, vh) * (miolo ? 0.6 : 1);
+          const sx = (vw - lado) / 2, sy = (vh - lado) / 2;
+          const k = Math.min(1, 720 / lado);
+          tela.width = tela.height = Math.round(lado * k);
+          ctx2.drawImage(video, sx, sy, lado, lado, 0, 0, tela.width, tela.height);
+          const r = leitor(ctx2.getImageData(0, 0, tela.width, tela.height).data, tela.width, tela.height, { inversionAttempts: 'dontInvert' });
+          if (r && r.data) texto = r.data;
+        }
+      }
+    } catch (_) {}
+    if (id !== cam.id) return;
+    texto = String(texto || '').trim();
+    if (texto) {
+      if (ehLink(texto)) {
+        vibrar(40);
+        pararCamera();
+        lerCupom(texto);
+        return;
+      }
+      if (Date.now() - avisouOutro > 2500 && $('cDica')) {
+        avisouOutro = Date.now();
+        $('cDica').textContent = 'Esse QR não é de cupom fiscal. Procure o QR no fim do cupom.';
+      }
+    }
+    cam.timer = setTimeout(olhar, det ? 120 : 160);
+  };
+  olhar();
+}
+
+/* ---------- tela inicial (sem câmera): foto ou link ---------- */
+// opc: {vermelho, guardar:url (oferece guardar para depois), descartar:url (cupom que já estava guardado)}
+function inicio(msg, opc = {}) {
+  pararCamera();
+  nota = null; passo++;
+  $('cOk').hidden = true;
+  const off = semRede();
+  $('cBody').innerHTML = `
+    ${msg ? `<div class="warn ${opc.vermelho ? 'red' : opc.laranja ? 'laranja' : ''}" role="alert">${esc(msg)}</div>`
+      : off ? '<div class="warn laranja">Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão; o app pode guardar o link e importar depois.</div>'
+      : '<p class="note" style="margin-top:4px">Leia o QR code do cupom. O app busca os produtos na SEFAZ, cruza com a lista e salva a compra no histórico com os preços exatos.</p>'}
+    ${opc.guardar ? '<button type="button" class="big" id="cGuardar">Guardar para importar depois</button>' : ''}
+    ${opc.guardar || opc.repetir ? '<button type="button" class="big ghost" id="cDeNovo">Tentar de novo</button>' : ''}
+    ${temCamera() ? `<button type="button" class="big ${opc.guardar ? 'ghost' : ''}" id="cCamera">Ler o QR com a câmera</button>` : ''}
+    <button type="button" class="big ghost" id="cGal">Escolher foto</button>
+    <div class="lbl">Ou cole o link do QR</div>
+    <div class="form"><div class="f"><input id="cLink" placeholder="http://nfce.sefaz.pe.gov.br/…" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Link do QR do cupom" enterkeyhint="go"></div></div>
+    <button type="button" class="big ghost" id="cLer">Ler link</button>
+    ${opc.descartar ? '<button type="button" class="big red" id="cDescartar">Desistir deste cupom</button>' : ''}`;
+  if ($('cCamera')) $('cCamera').onclick = abrirCamera;
+  $('cGal').onclick = escolherFoto;
+  const ler = () => {
+    const u = $('cLink').value.trim();
+    if (!u) { $('cLink').focus(); return; }
+    if (!ehLink(u)) { toast('Isso não parece o link do QR do cupom.'); return; }
+    lerCupom(u);
+  };
+  $('cLer').onclick = ler;
+  $('cLink').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ler(); } };
+  const url = opc.guardar || opc.repetir;
+  if ($('cDeNovo')) $('cDeNovo').onclick = () => lerCupom(url, opc.guardado);
+  if ($('cGuardar')) $('cGuardar').onclick = () => {
+    enviar({ t: 'guardarCupom', url: opc.guardar });
+    fecharFolha();
+    toast('Cupom guardado. Ele fica no topo da lista para importar depois.');
+  };
+  if ($('cDescartar')) $('cDescartar').onclick = () => {
+    enviar({ t: 'descartarPendente', url: opc.descartar });
+    fecharFolha();
+    toast('Cupom tirado da espera.');
+  };
+}
+
+/* ---------- foto ---------- */
+function escolherFoto() {
+  // Com a câmera ao vivo na tela, troca para a tela sem câmera: se a pessoa desistir de escolher a foto,
+  // não fica um visor preto dizendo "aponte para o QR" sem ler nada.
+  if ($('cCam')) inicio(); else pararCamera();
+  const f = $('foto');
+  f.removeAttribute('capture');   // sem "capture" o celular deixa escolher entre galeria e câmera
+  f.click();
+}
+
+async function aoEscolherFoto() {
+  const f = $('foto').files[0];
+  $('foto').value = '';
+  if (!f || folhaAberta() !== 'sCupom') return;
+  espera('Procurando o QR code na foto…');
+  const meu = ++passo;
+  let u = '';
+  try { u = await lerQRdaFoto(f); }
+  catch (_) { if (meu === passo) inicio('Não consegui abrir a foto.', { vermelho: true }); return; }
+  if (meu !== passo) return;
+  if (!u) { inicio('Não achei o QR code. Chegue mais perto, com o QR inteiro e sem reflexo.', { vermelho: true }); return; }
+  if (!ehLink(u)) { inicio('O QR dessa foto não é de cupom fiscal.', { vermelho: true }); return; }
+  lerCupom(u);
+}
+
+async function lerQRdaFoto(file) {
+  const img = await new Promise((ok, ko) => {
+    const i = new Image();
+    i.onload = () => ok(i);
+    i.onerror = () => { URL.revokeObjectURL(i.src); ko(new Error('foto')); };
+    i.src = URL.createObjectURL(file);
+  });
+  try {
+    const det = await nativo();
+    if (det) {
+      try { const r = await det.detect(img); if (r && r.length && r[0].rawValue) return String(r[0].rawValue).trim(); } catch (_) {}
+    }
+    const leitor = await jsqr();
+    const tenta = (max, corte) => {
+      let sx = 0, sy = 0, sw = img.width, sh = img.height;
+      if (corte) { sw *= corte; sh *= corte; sx = (img.width - sw) / 2; sy = (img.height - sh) / 2; }
+      const k = Math.min(1, max / Math.max(sw, sh)), c = document.createElement('canvas');
+      c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const r = leitor(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+      return r && r.data ? String(r.data).trim() : '';
+    };
+    return tenta(1200) || tenta(1800, 0.6) || tenta(2400) || tenta(900, 0.4) || '';
+  } finally { URL.revokeObjectURL(img.src); }
+}
+
+/* ---------- busca na SEFAZ ---------- */
+// guardado = true quando o link veio de um cupom que já estava na espera (banner do topo da lista).
+async function lerCupom(url, guardado) {
+  url = String(url || '').trim();
+  const jaGuardado = guardado || (S.estado.pendentes || []).some(p => p.url === url);
+  const extra = jaGuardado ? { descartar: url, repetir: url, guardado: true } : { guardar: url };
+  if (semRede()) {
+    inicio(jaGuardado
+      ? 'Sem internet agora. O cupom continua guardado; o app importa quando a conexão voltar.'
+      : 'Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão. Guarde o link e importe depois.',
+    { laranja: true, ...extra });
+    return;
+  }
+  espera('Buscando o cupom na SEFAZ…');
+  const meu = ++passo;
+  try {
+    const r = await chamar('lerCupom', { url }, { espera: 60000 });
+    if (meu !== passo) return;
+    if (!r.nota || !Array.isArray(r.nota.linhas)) throw new Error('O servidor da lista respondeu de um jeito inesperado.');
+    nota = r.nota;
+    revisar();
+  } catch (e) {
+    if (meu !== passo) return;
+    if (e.codigo === 'pendente') {
+      // O servidor já guardou o cupom; puxa o estado para o aviso aparecer no topo da lista.
+      sincronizar();
+      inicio('A SEFAZ ainda não tem esse cupom. O mercado pode levar algumas horas para enviar, às vezes até o dia seguinte. O cupom ficou guardado: ele aparece no topo da lista e o app avisa quando der para importar.',
+        { laranja: true, descartar: url, repetir: url, guardado: true });
+    } else if (e.codigo === 'rede') {
+      inicio(jaGuardado
+        ? 'Sem internet agora. O cupom continua guardado; tente de novo quando a conexão voltar.'
+        : 'Sem internet agora. Guarde o link e importe quando a conexão voltar.',
+      { laranja: true, ...extra });
+    } else {
+      inicio((e && e.message) || 'Não consegui ler esse cupom.', { vermelho: true, ...extra });
+    }
+  }
+}
+
+/* ---------- revisão ---------- */
+function opcoesItens(sel) {
+  const est = S.estado, g = {};
+  est.itens.forEach(i => (g[i.secao] = g[i.secao] || []).push(i));
+  const secs = est.secoes.filter(s => g[s]).concat(Object.keys(g).filter(s => est.secoes.indexOf(s) < 0));
+  return secs.map(s => `<optgroup label="${esc(s)}">${g[s].map(i => `<option value="${esc(i.id)}" ${i.id === sel ? 'selected' : ''}>${esc(i.nome)}</option>`).join('')}</optgroup>`).join('');
+}
+
+function etiqueta(li) {
+  const v = li.querySelector('[data-f=alvo]').value, t = li.querySelector('[data-tag]');
+  li.querySelector('[data-novo]').hidden = v !== '__novo';
+  t.className = 'tag ' + (v === '__novo' ? 'new' : v === '__so' ? 'no' : 'ok');
+  t.textContent = v === '__novo' ? 'novo' : v === '__so' ? 'só histórico' : 'na lista';
+}
+
+function revisar() {
+  pararCamera();
+  const est = S.estado, ids = new Set(est.itens.map(i => i.id));
+  const linhas = nota.linhas;
+  linhas.forEach(l => { if (l.itemId && !ids.has(l.itemId)) l.itemId = ''; });
+  const casados = linhas.filter(l => l.itemId).length;
+  let h = `<div class="card"><b style="font-size:18px">${esc(nota.mercado || 'Cupom fiscal')}</b><div class="note num" style="margin:4px 0 0">${esc(dataLonga(nota.data))} · ${linhas.length} ${linhas.length === 1 ? 'produto' : 'produtos'} · <b style="color:var(--fg)">${esc(brl(nota.total))}</b></div></div>`;
+  if (nota.jaImportado) h += '<div class="warn red">Esse cupom já está no histórico.</div>';
+  h += '<div class="form mt">';
+  if (nota.substituir) h += `<label class="check"><input type="checkbox" id="cSubst" checked><span>Substituir a compra de ${esc(dataLonga(nota.data))} lançada pelo app (${esc(brl(nota.substituir.total))}) pelos valores do cupom</span></label>`;
+  h += `<label class="check" style="${nota.substituir ? 'border-top:.5px solid var(--sep)' : ''}"><input type="checkbox" id="cPadrao" checked><span>Atualizar a lista com as quantidades do cupom<small style="display:block;color:var(--sec);font-size:13px;margin-top:2px">Os preços sempre são atualizados. Desmarque se foi uma compra fora do comum.</small></span></label></div>`;
+  h += `<p class="note">${casados} de ${linhas.length} produtos já batem com a lista. Nos outros, escolha o item certo, ponha como item novo ou deixe só no histórico.</p><div class="lbl">Produtos</div><div class="group">`;
+  linhas.forEach((l, ix) => {
+    h += `<div class="linha" data-ix="${ix}"><div class="hd"><span class="cup">${esc(l.nomeCupom)}</span><span class="v num">${esc(n2(l.qtd))} × ${esc(brl(l.unit))}</span></div><span class="tag" data-tag></span>
+      <select data-f="alvo" aria-label="Item da lista"><option value="__novo" ${l.itemId ? '' : 'selected'}>+ Item novo na lista</option><option value="__so">Só no histórico</option>${opcoesItens(l.itemId)}</select>
+      <div class="pair" data-novo><input class="in" data-f="nome" value="${esc(l.nomeNovo)}" aria-label="Nome do item novo" maxlength="60" autocomplete="off"><select data-f="secao" aria-label="Seção">${est.secoes.map(s => `<option ${s === l.secao ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div></div>`;
+  });
+  h += `</div><button type="button" class="big" id="cSalvar" ${nota.jaImportado ? 'disabled' : ''}>Salvar no histórico</button>`;
+  $('cBody').innerHTML = h;
+  $('cOk').hidden = !!nota.jaImportado;
+  $('cBody').querySelectorAll('.linha').forEach(etiqueta);
+  $('cSalvar').onclick = salvarCupom;
+  const c = $('cBody').closest('.content'); if (c) c.scrollTop = 0;
+}
+
+async function salvarCupom() {
+  if (!nota || nota.jaImportado || !$('cPadrao')) return;
+  const n = nota;
+  const decisoes = [...$('cBody').querySelectorAll('.linha')].map(li => {
+    const l = n.linhas[li.dataset.ix], v = li.querySelector('[data-f=alvo]').value;
+    const d = { nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao };
+    if (v === '__so') d.acao = 'so';
+    else if (v === '__novo') { d.acao = 'novo'; d.nome = li.querySelector('[data-f=nome]').value.trim(); d.secao = li.querySelector('[data-f=secao]').value; }
+    else { d.acao = 'item'; d.itemId = v; }
+    return d;
+  });
+  const opc = { substituirId: $('cSubst') && $('cSubst').checked ? n.substituir.id : '', atualizarPadrao: $('cPadrao').checked };
+  const env = { chave: n.chave, data: n.data, mercado: n.mercado, total: n.total, url: n.url };
+  // Guarda o que a pessoa escolheu para devolver a tela igual se o salvamento falhar.
+  n.linhas.forEach((l, ix) => {
+    const d = decisoes[ix];
+    l.itemId = d.acao === 'item' ? d.itemId : '';
+    if (d.acao === 'novo') { l.nomeNovo = d.nome || l.nomeNovo; l.secao = d.secao; }
+    l.soHist = d.acao === 'so';
+  });
+  espera('Salvando a compra…');
+  const meu = ++passo;
+  try {
+    const r = await chamar('confirmarCupom', { nota: env, decisoes, opc }, { espera: 90000 });
+    invalidarHistorico();
+    if (r.estado) substituirEstado(r.estado); else sincronizar();
+    if (meu === passo && folhaAberta() === 'sCupom') fecharFolha();
+    toast('Compra do cupom salva no histórico.');
+  } catch (e) {
+    erro(e.codigo === 'rede' ? new Error('Sem internet agora. A compra não foi salva; tente de novo.') : e);
+    if (meu !== passo) return;      // a folha foi fechada no meio: só avisa
+    nota = n;
+    revisar();
+    $('cBody').querySelectorAll('.linha').forEach(li => {
+      if (n.linhas[li.dataset.ix].soHist) { li.querySelector('[data-f=alvo]').value = '__so'; etiqueta(li); }
+    });
+  }
+}
+
+/* ---------- ligações feitas uma vez ---------- */
+function ligar() {
+  if (ligado) return;
+  ligado = true;
+  $('foto').addEventListener('change', aoEscolherFoto);
+  $('cOk').addEventListener('click', salvarCupom);
+  $('cBody').addEventListener('change', e => {
+    const li = e.target.closest && e.target.closest('.linha');
+    if (li && e.target.dataset.f === 'alvo') etiqueta(li);
+  });
+  // A câmera nunca fica ligada com a folha fechada ou com o app em segundo plano.
+  const aoFechar = () => { if (!$('sCupom').classList.contains('open')) { pararCamera(); passo++; } };
+  new MutationObserver(aoFechar).observe($('sCupom'), { attributes: true, attributeFilter: ['class'] });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && cam.stream) { pararCamera(); if (folhaAberta() === 'sCupom') inicio(); }
+  });
+  addEventListener('pagehide', pararCamera);
+}
+
+// Abre a folha do cupom. Com url (cupom que estava guardado), já tenta buscar na SEFAZ.
+export function abrirCupom(url) {
+  ligar();
+  pararCamera();
+  nota = null;
+  $('cOk').hidden = true;
+  $('cBody').textContent = '';
+  abrirFolha('sCupom');
+  if (url) lerCupom(String(url), true);
+  else if (temCamera()) abrirCamera();
+  else inicio();
+}

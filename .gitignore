@@ -1,0 +1,18 @@
+LEIA-ME.md
+PRIVADO*
+node_modules/
+dev/dados.json
+android/
+*.keystore
+*.p12
+*.jks
+.claude/
+
+# gerados pelo fluxo do APK e sobras locais
+build-apk/
+.chave-ci/
+*.apk
+*.aab
+.DS_Store
+Thumbs.db
+*.log

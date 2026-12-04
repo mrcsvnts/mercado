@@ -1,0 +1,52 @@
+/* Mercado — base das duas peles.
+   Aqui só fica o que não depende do visual: zerar estilos do navegador e as regras que o JavaScript
+   usa para funcionar (esconder, filtrar, deslizar, câmera). O visual vem de:
+     css/m3-cores.css + css/m3.css  → <html data-pele="m3">  Material 3 Expressive (Android, computador)
+     css/ios.css                    → <html data-pele="ios"> lista agrupada estilo iPhone
+   A pele é escolhida antes da primeira pintura pelo script do <head> de index.html (ver js/pele.js). */
+
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body{margin:0}
+body{overflow-x:clip}
+html.com-folha{overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+input,select,textarea{font:inherit}
+.num{font-variant-numeric:tabular-nums}
+
+/* o que é só de uma pele */
+[data-pele="ios"] .so-m3,[data-pele="ios"] .ic-m3{display:none!important}
+[data-pele="m3"] .so-ios,[data-pele="m3"] .ic-ios{display:none!important}
+
+/* primeiro acesso: só a tela de boas-vindas */
+body.sem-conexao .view:not(#vBoas),body.sem-conexao .tabs,body.sem-conexao .fab{display:none}
+
+/* seções fechadas e filtro "Falta pegar" */
+.blk.fech .group{display:none}
+.falta .sw.on,.falta .sw.skip,.falta .sw.nt,.falta .blk.vazia{display:none}
+
+/* deslizar a linha: os botões ficam atrás dela */
+.sw{position:relative;overflow:hidden}
+.sw .row{position:relative;z-index:1;touch-action:pan-y;transition:transform .25s ease}
+.sw.drag .row{transition:none}
+.sw .act{position:absolute;inset:0;display:none;align-items:stretch}
+.act.del{justify-content:flex-end}
+.act.esq{justify-content:flex-start}
+.sw.dl .act.del,.sw.dr .act.esq{display:flex}
+
+/* cupom: leitor de QR ao vivo (igual nas duas peles) */
+.qr-cam{position:relative;margin-top:8px;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:1/1;max-height:56vh;max-height:56dvh;width:100%}
+.qr-cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.qr-mira{position:absolute;left:50%;top:50%;width:min(64%,260px);aspect-ratio:1/1;transform:translate(-50%,-50%);border-radius:18px;box-shadow:0 0 0 100vmax rgba(0,0,0,.38);pointer-events:none}
+.qr-mira i{position:absolute;width:30px;height:30px;border:4px solid #fff;border-radius:4px}
+.qr-mira i:nth-child(1){left:-2px;top:-2px;border-right:0;border-bottom:0;border-top-left-radius:18px}
+.qr-mira i:nth-child(2){right:-2px;top:-2px;border-left:0;border-bottom:0;border-top-right-radius:18px}
+.qr-mira i:nth-child(3){left:-2px;bottom:-2px;border-right:0;border-top:0;border-bottom-left-radius:18px}
+.qr-mira i:nth-child(4){right:-2px;bottom:-2px;border-left:0;border-top:0;border-bottom-right-radius:18px}
+.qr-dica{position:absolute;left:12px;right:12px;bottom:12px;text-align:center;color:#fff;font-size:14px;font-weight:600;line-height:1.3;text-shadow:0 1px 3px rgba(0,0,0,.8);pointer-events:none}
+.qr-tocha{position:absolute;right:10px;top:10px;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 14px;border-radius:22px;background:rgba(0,0,0,.55);color:#fff;font-size:14px;font-weight:600}
+.qr-tocha svg{width:20px;height:20px;flex:none}
+.qr-tocha[aria-pressed="true"]{background:#fff;color:#000}
+
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

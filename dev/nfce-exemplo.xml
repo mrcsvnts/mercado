@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Cupom de exemplo para o servidor local (dev/servidor.js). Dados fictícios. -->
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe26261211222333000181650010000123451123456780" versao="4.00">
+      <ide>
+        <cUF>26</cUF>
+        <cNF>12345678</cNF>
+        <natOp>VENDA AO CONSUMIDOR</natOp>
+        <mod>65</mod>
+        <serie>1</serie>
+        <nNF>12345</nNF>
+        <dhEmi>2026-12-01T18:42:10-03:00</dhEmi>
+        <tpNF>1</tpNF>
+        <idDest>1</idDest>
+        <cMunFG>2611606</cMunFG>
+        <tpImp>4</tpImp>
+        <tpEmis>1</tpEmis>
+        <cDV>0</cDV>
+        <tpAmb>1</tpAmb>
+        <finNFe>1</finNFe>
+        <indFinal>1</indFinal>
+        <indPres>1</indPres>
+      </ide>
+      <emit>
+        <CNPJ>11222333000181</CNPJ>
+        <xNome>SUPERMERCADO EXEMPLO LTDA</xNome>
+        <xFant>MERCADO EXEMPLO</xFant>
+        <enderEmit>
+          <xLgr>AV DE EXEMPLO</xLgr>
+          <nro>100</nro>
+          <xBairro>CENTRO</xBairro>
+          <cMun>2611606</cMun>
+          <xMun>RECIFE</xMun>
+          <UF>PE</UF>
+          <CEP>50000000</CEP>
+        </enderEmit>
+        <IE>000000000</IE>
+        <CRT>3</CRT>
+      </emit>
+      <det nItem="1">
+        <prod>
+          <cProd>1001</cProd><cEAN>7890000010016</cEAN>
+          <xProd>ARROZ BRANCO TIPO 1 5KG</xProd>
+          <NCM>10063021</NCM><CFOP>5102</CFOP>
+          <uCom>UN</uCom><qCom>1.0000</qCom><vUnCom>27.9000</vUnCom><vProd>27.90</vProd>
+          <uTrib>UN</uTrib><qTrib>1.0000</qTrib><vUnTrib>27.9000</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>2.10</vTotTrib></imposto>
+      </det>
+      <det nItem="2">
+        <prod>
+          <cProd>1002</cProd><cEAN>7890000010023</cEAN>
+          <xProd>FEIJAO CARIOCA TIPO 1 1KG</xProd>
+          <NCM>07133399</NCM><CFOP>5102</CFOP>
+          <uCom>UN</uCom><qCom>2.0000</qCom><vUnCom>7.4900</vUnCom><vProd>14.98</vProd>
+          <uTrib>UN</uTrib><qTrib>2.0000</qTrib><vUnTrib>7.4900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>1.12</vTotTrib></imposto>
+      </det>
+      <det nItem="3">
+        <prod>
+          <cProd>1003</cProd><cEAN>7890000010030</cEAN>
+          <xProd>MAC ESPAGUETE SEMOLA 500G</xProd>
+          <NCM>19021900</NCM><CFOP>5102</CFOP>
+          <uCom>UN</uCom><qCom>3.0000</qCom><vUnCom>4.2900</vUnCom><vProd>12.87</vProd>
+          <uTrib>UN</uTrib><qTrib>3.0000</qTrib><vUnTrib>4.2900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>0.97</vTotTrib></imposto>
+      </det>
+      <det nItem="4">
+        <prod>
+          <cProd>1004</cProd><cEAN>7890000010047</cEAN>
+          <xProd>MOLHO TOMATE TRAD SACHE 300G</xProd>
+          <NCM>21032010</NCM><CFOP>5102</CFOP>
+          <uCom>UN</uCom><qCom>2.0000</qCom><vUnCom>2.9900</vUnCom><vProd>5.98</vProd>
+          <uTrib>UN</uTrib><qTrib>2.0000</qTrib><vUnTrib>2.9900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>0.45</vTotTrib></imposto>
+      </det>
+      <det nItem="5">
+        <prod>
+          <cProd>2001</cProd><cEAN>SEM GTIN</cEAN>
+          <xProd>TOMATE KG</xProd>
+          <NCM>07020000</NCM><CFOP>5102</CFOP>
+          <uCom>KG</uCom><qCom>0.8450</qCom><vUnCom>6.9900</vUnCom><vProd>5.91</vProd>
+          <uTrib>KG</uTrib><qTrib>0.8450</qTrib><vUnTrib>6.9900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>0.00</vTotTrib></imposto>
+      </det>
+      <det nItem="6">
+        <prod>
+          <cProd>3001</cProd><cEAN>SEM GTIN</cEAN>
+          <xProd>PEITO FRANGO CONG BDJ KG</xProd>
+          <NCM>02071400</NCM><CFOP>5102</CFOP>
+          <uCom>KG</uCom><qCom>1.2300</qCom><vUnCom>16.9000</vUnCom><vProd>20.79</vProd>
+          <uTrib>KG</uTrib><qTrib>1.2300</qTrib><vUnTrib>16.9000</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>1.56</vTotTrib></imposto>
+      </det>
+      <det nItem="7">
+        <prod>
+          <cProd>1004</cProd><cEAN>7890000010047</cEAN>
+          <xProd>MOLHO TOMATE TRAD SACHE 300G</xProd>
+          <NCM>21032010</NCM><CFOP>5102</CFOP>
+          <uCom>UN</uCom><qCom>1.0000</qCom><vUnCom>2.9900</vUnCom><vProd>2.99</vProd>
+          <uTrib>UN</uTrib><qTrib>1.0000</qTrib><vUnTrib>2.9900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>0.22</vTotTrib></imposto>
+      </det>
+      <det nItem="8">
+        <prod>
+          <cProd>4001</cProd><cEAN>7890000040013</cEAN>
+          <xProd>DETERG LIQ NEUTRO 500ML</xProd>
+          <NCM>34022000</NCM><CFOP>5405</CFOP>
+          <uCom>UN</uCom><qCom>2.0000</qCom><vUnCom>2.5900</vUnCom><vProd>5.18</vProd>
+          <uTrib>UN</uTrib><qTrib>2.0000</qTrib><vUnTrib>2.5900</vUnTrib><indTot>1</indTot>
+        </prod>
+        <imposto><vTotTrib>0.39</vTotTrib></imposto>
+      </det>
+      <total>
+        <ICMSTot>
+          <vBC>0.00</vBC><vICMS>0.00</vICMS><vProd>96.60</vProd><vFrete>0.00</vFrete>
+          <vDesc>0.00</vDesc><vOutro>0.00</vOutro><vNF>96.60</vNF><vTotTrib>6.81</vTotTrib>
+        </ICMSTot>
+      </total>
+      <transp><modFrete>9</modFrete></transp>
+      <pag>
+        <detPag><tPag>17</tPag><vPag>96.60</vPag></detPag>
+      </pag>
+      <infAdic><infCpl>Cupom de exemplo &amp; teste. Sem valor fiscal.</infCpl></infAdic>
+    </infNFe>
+  </NFe>
+  <protNFe versao="4.00">
+    <infProt>
+      <tpAmb>1</tpAmb>
+      <chNFe>26261211222333000181650010000123451123456780</chNFe>
+      <dhRecbto>2026-12-01T18:42:15-03:00</dhRecbto>
+      <nProt>126260000000001</nProt>
+      <cStat>100</cStat>
+      <xMotivo>Autorizado o uso da NF-e</xMotivo>
+    </infProt>
+  </protNFe>
+</nfeProc>
