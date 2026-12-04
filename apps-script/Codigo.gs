@@ -214,9 +214,18 @@ function listaAberta_(comp, itens) {
 }
 
 // Lista fechada depois de finalizar; abre de novo com o que vocês costumam comprar.
-function fecharLista_() { PropertiesService.getScriptProperties().setProperty('lista', 'fechada'); }
+// Fechar também encerra a "compra rápida" (Property 'listaModo'): a próxima lista nasce normal.
+function fecharLista_() { const p = PropertiesService.getScriptProperties(); p.setProperty('lista', 'fechada'); p.deleteProperty('listaModo'); }
 function abrirLista() {
-  return comTrava_(() => { reiniciar_(); PropertiesService.getScriptProperties().setProperty('lista', 'aberta'); });
+  return comTrava_(() => { reiniciar_(); const p = PropertiesService.getScriptProperties(); p.setProperty('lista', 'aberta'); p.deleteProperty('listaModo'); });
+}
+// Compra rápida em andamento? (a lista começa vazia e só entra o que a pessoa põe; ver 'abrirLista' em aplicaOp_)
+function modoRapida_() { return PropertiesService.getScriptProperties().getProperty('listaModo') === 'rapida'; }
+// Ids das últimas compras finalizadas como compra rápida (Property 'comprasRapidas', no máximo 12).
+// O cupom que substitui uma delas atualiza preços, mas não a quantidade de costume da lista do mês.
+function comprasRapidas_() { return String(PropertiesService.getScriptProperties().getProperty('comprasRapidas') || '').split(',').filter(String); }
+function anotaCompraRapida_(id) {
+  PropertiesService.getScriptProperties().setProperty('comprasRapidas', comprasRapidas_().concat([String(id)]).slice(-12).join(','));
 }
 // Volta a lista para fechada (aberta sem querer). Só desmarca; não mexe no histórico.
 function fecharLista() {
@@ -290,14 +299,24 @@ function reiniciar_() {
   }
 }
 
-function limparMarcacoes() { return comTrava_(() => { reiniciar_(); }); }
+// Numa compra rápida, limpar esvazia a compra (quantidade 0 em tudo) em vez de trazer a lista do mês.
+function limparMarcacoes() {
+  return comTrava_(() => {
+    reiniciar_();
+    if (!modoRapida_()) return;
+    const sh = aba_(ABA); const n = sh.getLastRow() - 1; if (n < 1) return;
+    const z = []; for (let i = 0; i < n; i++) z.push([0]);
+    sh.getRange(2, C.qtd, n, 1).setValues(z);
+  });
+}
 
 // ---------- Finalizar compra (pelo app) ----------
 
 // info = {data:'yyyy-mm-dd', mercado, total}
 function finalizar(info) {
   return comTrava_(() => {
-    const itens = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE'));
+    // Só o que está na compra: item pego com quantidade 0 (marcado por um celular com a tela atrasada) não entra.
+    const itens = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE') && (r[5] === '' ? num_(r[3]) : num_(r[5])) > 0);
     if (!itens.length) throw new Error('Nenhum item foi marcado como pego.');
     const id = novoId_();
     const data = /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje_();
@@ -309,6 +328,7 @@ function finalizar(info) {
     const total = info.total === '' || info.total == null ? soma : num_(info.total);
     aba_(ABA_CI).getRange(aba_(ABA_CI).getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
     anexaCompra_([id, data, String(info.mercado || '').trim(), Math.round(total * 100) / 100, ci.length, quem_(), 'app', '', new Date()]);
+    if (modoRapida_()) anotaCompraRapida_(id);
     reiniciar_();
     fecharLista_();
   });
@@ -467,6 +487,8 @@ function lerCupom(url) {
   // Compra lançada pelo app no mesmo dia: o cupom pode substituir (valores exatos).
   const mesmoDia = compras.filter(r => r[6] === 'app' && dataTxt_(r[1]) === nota.data);
   nota.substituir = mesmoDia.length ? { id: String(mesmoDia[mesmoDia.length - 1][0]), total: num_(mesmoDia[mesmoDia.length - 1][3]), mercado: String(mesmoDia[mesmoDia.length - 1][2]) } : null;
+  // Campo opcional (o app em cache ignora): a compra a substituir foi uma compra rápida.
+  if (nota.substituir && comprasRapidas_().indexOf(nota.substituir.id) >= 0) nota.substituir.rapida = true;
   const itens = estado().itens;
   const ids = {}; itens.forEach(i => ids[i.id] = true);
   const ap = apelidos_();
@@ -489,6 +511,10 @@ function lerCupom(url) {
 // Passo 2: grava a compra do cupom no histórico.
 // decisoes: [{nomeCupom, acao:'item'|'novo'|'so', itemId, nome, secao, qtd, un, unit, total}]
 // opc: {substituirId, atualizarPadrao}
+// Compra rápida: o cupom de uma compra rápida (a que ele substitui, ou a que está aberta quando não substitui nenhuma)
+// atualiza só os preços. A quantidade de costume da lista do mês não muda, e item novo nasce com costume 0.
+// A lista: o cupom que substitui uma compra já lançada não mexe na lista (ela é de outra compra); sem substituir,
+// ele encerra a compra aberta com itens pegos. Numa compra rápida, só se algum item pego está no cupom.
 function confirmarCupom(nota, decisoes, opc) {
   opc = opc || {};
   return comTrava_(() => {
@@ -498,21 +524,23 @@ function confirmarCupom(nota, decisoes, opc) {
     const sh = aba_(ABA); const ap = aba_(ABA_APELIDOS); const apMap = apelidos_();
     const cid = novoId_(); const data = nota.data || hoje_();
     const ordens = linhas_(ABA, CAB.length).map(r => num_(r[9])); let ord = ordens.length ? Math.max.apply(null, ordens) : 0;
+    const rap = modoRapida_();   // compra rápida aberta: o que o cupom cria ou atualiza não entra nela
+    const semPadrao = opc.substituirId ? comprasRapidas_().indexOf(String(opc.substituirId)) >= 0 : rap;
     const ci = [];
     decisoes.forEach(d => {
       let id = d.itemId || ''; let nome = d.nome || nomeBonito_(d.nomeCupom); let secao = d.secao;
       const un = UNIDADES.indexOf(d.un) >= 0 ? d.un : 'un';
       if (d.acao === 'novo') {
         id = novoId_();
-        const pad = un === 'un' ? Math.max(1, Math.round(d.qtd)) : 1;
-        sh.appendRow([id, SECOES.indexOf(secao) >= 0 ? secao : 'Outros', nome, pad, un, pad, false, '', '', ++ord, d.unit]);
+        const pad = semPadrao ? 0 : (un === 'un' ? Math.max(1, Math.round(d.qtd)) : 1);
+        sh.appendRow([id, SECOES.indexOf(secao) >= 0 ? secao : 'Outros', nome, pad, un, rap ? 0 : pad, false, '', '', ++ord, d.unit]);
       } else if (d.acao === 'item') {
         const l = linhaDe_(sh, id);
         if (l) {
           const r = sh.getRange(l, 1, 1, CAB.length).getValues()[0];
           nome = r[2]; secao = r[1];
           sh.getRange(l, C.preco).setValue(d.unit);
-          if (opc.atualizarPadrao) sh.getRange(l, C.padrao, 1, 3).setValues([[d.qtd, un, d.qtd]]);
+          if (opc.atualizarPadrao && !semPadrao) sh.getRange(l, C.padrao, 1, 3).setValues([[d.qtd, un, rap ? (r[5] === '' ? 0 : r[5]) : d.qtd]]);
         }
       } else { id = ''; secao = d.secao || adivinhaSecao_(d.nomeCupom); }
       if (id) { const k = normaliza_(d.nomeCupom); if (apMap[k] !== id) { ap.appendRow([k, id]); apMap[k] = id; } }
@@ -521,9 +549,14 @@ function confirmarCupom(nota, decisoes, opc) {
     if (ci.length) aba_(ABA_CI).getRange(aba_(ABA_CI).getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
     anexaCompra_([cid, data, nota.mercado || '', nota.total, ci.length, quem_(), 'cupom', String(nota.chave || ''), new Date()]);
     removerPendente_(nota.url);
-    // Se a compra ainda estava aberta na lista, o cupom a encerra.
-    const algumPego = linhas_(ABA, CAB.length).some(r => r[6] === true || r[6] === 'TRUE');
-    if (algumPego || opc.substituirId) { reiniciar_(); fecharLista_(); }
+    // Se a compra ainda estava aberta na lista, o cupom a encerra (ver as regras acima da função).
+    const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE'));
+    let encerra = pegos.length > 0 && !opc.substituirId;
+    if (encerra && rap) {
+      const noCupom = {}; decisoes.forEach(d => { if (d.acao === 'item' && d.itemId) noCupom[String(d.itemId)] = true; });
+      encerra = pegos.some(r => noCupom[String(r[0])]);
+    }
+    if (encerra) { reiniciar_(); fecharLista_(); }
   });
 }
 
@@ -746,6 +779,8 @@ function estadoApi_(linhas, pres, vFixo) {
   return {
     v: vFixo || Number(p.versao || 0), itens: itens, secoes: secoesOrdem_(p.secoesOrdem), unidades: UNIDADES, pistas: PISTAS,
     aberta: p.lista ? p.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego)),
+    // 'rapida' = compra rápida (só o que foi posto nela; o resto fica com qtd 0). App antigo em cache ignora o campo.
+    modo: p.listaModo === 'rapida' ? 'rapida' : 'completa',
     ultima: u ? { data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] || 'app' } : null,
     mercados: mercados_(comp), pendentes: lista_(p.pendentes),
     atividade: lista_(p.atividade), presenca: pres || presenca_('', p.pessoas),
@@ -877,6 +912,35 @@ function reiniciaMem_(t) {
   sujaTudo_(t);
 }
 
+// Compra rápida: ninguém "precisa desta vez" até a pessoa pôr o item na compra.
+function zeraQtdMem_(t) { t.linhas.forEach(r => { if (temId_(r)) r[I.qtd] = 0; }); sujaTudo_(t); }
+
+// Retrato da compra em andamento (igual a retratoDaCompra em app/js/ops.js): só os itens fora do ponto de partida do modo.
+function retratoMem_(t, rap) {
+  const itens = [];
+  t.linhas.forEach(r => {
+    if (!temId_(r)) return;
+    const pad = num_(r[I.padrao]); const q = r[I.qtd] === '' ? pad : num_(r[I.qtd]);
+    const pego = verdade_(r[I.pego]); const falta = verdade_(r[I.falta]); const obs = String(r[I.obs] == null ? '' : r[I.obs]);
+    if (q === (rap ? 0 : pad) && !pego && !obs && !falta) return;
+    const qd = r[I.quando];
+    itens.push({ id: String(r[I.id]), qtd: q, pego: pego, por: String(r[I.por] || ''), quando: qd instanceof Date ? qd.getTime() : (Number(qd) || null), obs: obs, falta: falta });
+  });
+  return { modo: rap ? 'rapida' : 'completa', itens: itens };
+}
+// O retrato tirado pelo servidor na hora de cada 'fecharLista' fica 1 h no cache, com o id da op como chave.
+function guardaRetrato_(c, o) { try { CacheService.getScriptCache().put('retrato:' + c, JSON.stringify(o), 3600); } catch (e) {} }
+function pegaRetrato_(c) {
+  try { const v = CacheService.getScriptCache().get('retrato:' + c); const o = v ? JSON.parse(v) : null; return o && typeof o === 'object' ? o : null; } catch (e) { return null; }
+}
+
+// A lista está aberta? Mesma conta de estadoApi_, com as linhas já lidas.
+function abertaMem_(t) {
+  const v = PropertiesService.getScriptProperties().getProperty('lista');
+  if (v) return v !== 'fechada';
+  return !linhas_(ABA_COMPRAS, 1).filter(temId_).length || t.linhas.some(r => temId_(r) && verdade_(r[I.pego]));
+}
+
 function idLimpo_(s) { return String(s == null ? '' : s).replace(/[^0-9a-zA-Z]/g, '').slice(0, 16); }
 
 function aplicaOp_(op, x) {
@@ -896,6 +960,11 @@ function aplicaOp_(op, x) {
           return;
         }
         if (pego) return;
+        // Fora da compra (quantidade 0: outra lista foi aberta e a tela de quem marcou estava atrasada): não marca, avisa.
+        if ((r[I.qtd] === '' ? num_(r[I.padrao]) : num_(r[I.qtd])) <= 0) {
+          x.avisos.push({ op: String(op.id || ''), item: String(r[I.id]), msg: r[I.nome] + ' não está nesta compra.' });
+          return;
+        }
         r[I.pego] = true; r[I.por] = x.quem; r[I.quando] = x.agora; r[I.falta] = false;
         ativ('pegou', r[I.nome]);
       } else {
@@ -952,14 +1021,84 @@ function aplicaOp_(op, x) {
       t.linhas.splice(i, 1); t.encolheu = true;
       return;
     }
-    case 'abrirLista': reiniciaMem_(t); P.setProperty('lista', 'aberta'); ativ('abriu', ''); return;
-    case 'fecharLista': reiniciaMem_(t); fecharLista_(); ativ('fechou', ''); return;
-    case 'limpar': reiniciaMem_(t); return;
+    // abrirLista — campos opcionais (app antigo não manda nenhum e abre a lista do mês, zerada):
+    //   modo:'rapida'  → compra rápida: tudo reiniciado e com quantidade 0; só entra o que a pessoa puser.
+    //   manter:true    → "trazer a lista do mês" para a compra rápida aberta: o que está na compra (qtd > 0) fica como
+    //                    está, pego ou não; o resto volta à quantidade de costume. Só vale com uma compra rápida aberta:
+    //                    se a op chega depois de a compra ter sido finalizada, fechada ou trocada, não faz nada.
+    case 'abrirLista': {
+      const rap = op.modo === 'rapida';
+      if (!rap && op.manter) {
+        if (!abertaMem_(t) || !modoRapida_()) return;
+        t.linhas.forEach(l => {
+          if (!temId_(l)) return;
+          const q = l[I.qtd] === '' ? num_(l[I.padrao]) : num_(l[I.qtd]);
+          if (q > 0) return;
+          l[I.qtd] = l[I.padrao]; l[I.pego] = false; l[I.por] = ''; l[I.quando] = ''; l[I.obs] = ''; l[I.falta] = false;
+        });
+        sujaTudo_(t);
+        ativ('abriu', 'lista do mês');
+        P.deleteProperty('listaModo');
+        return;
+      } else {
+        reiniciaMem_(t);
+        if (rap) zeraQtdMem_(t);
+        ativ('abriu', rap ? 'compra rápida' : '');
+      }
+      P.setProperty('lista', 'aberta');
+      if (rap) P.setProperty('listaModo', 'rapida'); else P.deleteProperty('listaModo');
+      return;
+    }
+    // fecharLista guarda o retrato do que estava na planilha (ou que a lista já estava fechada), para o 'restaurar'.
+    case 'fecharLista': {
+      const c = curto_(op.id);
+      if (c) guardaRetrato_(c, abertaMem_(t) ? retratoMem_(t, modoRapida_()) : { fechada: true });
+      reiniciaMem_(t); fecharLista_(); ativ('fechou', ''); return;
+    }
+    // Numa compra rápida, limpar esvazia a compra; não traz a lista do mês.
+    case 'limpar': reiniciaMem_(t); if (modoRapida_()) zeraQtdMem_(t); return;
+    // restaurar — o "Desfazer" de fechar a lista: reabre e devolve a compra como estava.
+    //   {t:'restaurar', de:'<id da op fecharLista>', modo:'completa'|'rapida', itens:[{id, qtd, pego, por, quando, obs, falta}]}
+    // Com 'de' (opcional), vale o retrato que o SERVIDOR tirou naquele fecharLista, e não o do aparelho: assim o que o
+    // outro celular fez enquanto este estava sem internet (ou com a tela atrasada) não se perde. Se aquele fecharLista
+    // já encontrou a lista fechada (o outro finalizou ou fechou antes), o restaurar não faz nada. Sem 'de', ou com o
+    // retrato do servidor vencido, valem 'modo' e 'itens' da op.
+    // 'itens' traz só o que estava diferente do ponto de partida do modo (quantidade de costume, ou 0 na compra rápida).
+    // Só vale com a lista FECHADA: se alguém já abriu outra no meio-tempo (ou a op chega repetida), não mexe em nada.
+    case 'restaurar': {
+      if (abertaMem_(t)) return;
+      let foto = op; const de = curto_(op.de);
+      if (de) {
+        const g = pegaRetrato_(de);
+        if (g && g.fechada) return;
+        if (g) { foto = g; try { CacheService.getScriptCache().remove('retrato:' + de); } catch (err) {} }
+      }
+      const rap = foto.modo === 'rapida';
+      reiniciaMem_(t);
+      if (rap) zeraQtdMem_(t);
+      (Array.isArray(foto.itens) ? foto.itens : []).slice(0, 500).forEach(d => {
+        if (!d || typeof d !== 'object') return;
+        const k = idx_(t, d.id); if (k < 0) return;
+        const l = t.linhas[k];
+        const q = d.qtd == null || d.qtd === '' ? (rap ? 0 : num_(l[I.padrao])) : Math.max(0, num_(d.qtd));
+        const pego = d.pego === true && q > 0;
+        const ms = Number(d.quando);
+        l[I.qtd] = q; l[I.pego] = pego;
+        l[I.por] = pego ? String(d.por == null ? '' : d.por).replace(/\s+/g, ' ').trim().slice(0, 20).trim() : '';
+        l[I.quando] = ms > 0 ? new Date(ms) : '';
+        l[I.obs] = texto_(d.obs, 80);
+        l[I.falta] = d.falta === true && !pego;
+      });
+      P.setProperty('lista', 'aberta');
+      if (rap) P.setProperty('listaModo', 'rapida'); else P.deleteProperty('listaModo');
+      ativ('reabriu', '');
+      return;
+    }
     case 'finalizar': {
       const cid = idLimpo_(op.compra) || novoId_();
       if (linhas_(ABA_COMPRAS, 1).some(c => String(c[0]) === cid)) return;
       const info = op.info || {};
-      const itens = t.linhas.filter(l => temId_(l) && verdade_(l[I.pego]) && !verdade_(l[I.falta]));
+      const itens = t.linhas.filter(l => temId_(l) && verdade_(l[I.pego]) && !verdade_(l[I.falta]) && (l[I.qtd] === '' ? num_(l[I.padrao]) : num_(l[I.qtd])) > 0);
       if (!itens.length) {
         x.avisos.push({ op: String(op.id || ''), item: '', msg: 'Nenhum item foi marcado como pego.' });
         return;
@@ -975,6 +1114,7 @@ function aplicaOp_(op, x) {
       const sci = aba_(ABA_CI);
       sci.getRange(sci.getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
       anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date()]);
+      if (modoRapida_()) anotaCompraRapida_(cid);
       reiniciaMem_(t); fecharLista_();
       ativ('finalizou', mercado);
       return;

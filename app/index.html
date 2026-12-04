@@ -71,10 +71,11 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
     </div>
     <div id="sug" hidden></div>
     <div class="card compra mt">
-      <div class="top"><b class="num" id="cProg">…</b><span class="val num" id="cVal"></span></div>
+      <div class="top"><span class="selo" id="cSelo" hidden>Compra rápida</span><b class="num" id="cProg">…</b><span class="val num" id="cVal"></span></div>
       <div class="prog" role="progressbar" aria-label="Itens pegos" aria-valuemin="0" aria-valuemax="100" id="cProgBar"><i id="cBar"></i><i class="nt" id="cBarNt"></i></div>
       <div class="resumo num" id="cRes"></div>
-      <div class="acts"><button class="btn" id="btnFin" type="button" disabled>Finalizar compra</button><button class="btn soft" id="btnLimpar" type="button">Limpar</button></div>
+      <div class="acts"><button class="btn" id="btnFin" type="button" disabled>Finalizar compra</button><button class="btn soft" id="btnLimpar" type="button" hidden>Limpar</button></div>
+      <button class="lk-fechar so-ios" id="btnFechar" type="button">Fechar lista sem salvar</button>
     </div>
     <div class="tools">
       <button type="button" id="btnModo" aria-pressed="false"><svg class="ic-ios" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2.500l2.200 11h10.600l2-8H6.500"/><circle cx="9.500" cy="19" r="1.400"/><circle cx="17" cy="19" r="1.400"/></svg><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6h-2c0-2.76-2.24-5-5-5S7 3.24 7 6H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-7-3c1.66 0 3 1.34 3 3H9c0-1.66 1.34-3 3-3zm7 17H5V8h14v12zm-7-8c-1.66 0-3-1.34-3-3H7c0 2.76 2.24 5 5 5s5-2.24 5-5h-2c0 1.66-1.34 3-3 3z"/></svg><span>Modo compra</span></button>
@@ -86,10 +87,12 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
       <main id="list"></main>
     </div>
   </div>
-  <button class="fab so-m3" id="fab" type="button" aria-label="Adicionar item"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg><span>Adicionar</span></button>
+  <button class="fab so-m3" id="fab" type="button" aria-label="Adicionar item"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg><span id="fabTxt">Adicionar</span></button>
   <div class="menu so-m3" id="menuTopo" role="menu" aria-label="Mais opções" hidden>
     <button type="button" role="menuitem" id="mShare"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z"/></svg><span>Enviar lista</span></button>
-    <button type="button" role="menuitem" id="mLimpar" data-modo="limpar"><svg class="ic-m3 m-limpar" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><svg class="ic-m3 m-fechar" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg><span>Limpar marcações</span></button>
+    <button type="button" role="menuitem" id="mMes" hidden><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M14 10H3v2h11v-2zm0-4H3v2h11V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM3 16h7v-2H3v2z"/></svg><span>Trazer a lista do mês</span></button>
+    <button type="button" role="menuitem" id="mLimpar" hidden><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><span>Limpar marcações</span></button>
+    <button type="button" role="menuitem" id="mFechar"><svg class="ic-m3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg><span>Fechar lista sem salvar</span></button>
   </div>
 </div>
 
@@ -144,6 +147,12 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
     <div class="tiles" id="iSec"></div>
     <button class="big red" id="iDel" type="button" hidden>Apagar item da lista</button>
   </div>
+</section>
+
+<section class="sheet" id="sNova" aria-label="Nova lista">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Cancelar</button><b>Nova lista</b><span class="navbtn"></span></header>
+  <div class="content" id="nBody"></div>
 </section>
 
 <section class="sheet" id="sFin" aria-label="Finalizar compra">

@@ -25,7 +25,11 @@ function normaliza(e) {
     })),
     secoes: e.secoes && e.secoes.length ? e.secoes : Object.keys(SEC_IC),
     unidades: e.unidades && e.unidades.length ? e.unidades : UNIDADES,
-    pistas: e.pistas || [], aberta: e.aberta !== false, ultima: e.ultima || null, mercados: e.mercados || [],
+    pistas: e.pistas || [], aberta: e.aberta !== false, modo: e.modo === 'rapida' ? 'rapida' : 'completa',
+    // O servidor que mandou este estado conhece a compra rápida e o 'restaurar'? (o estado dele traz 'modo';
+    // a cópia guardada antes da atualização do app não traz nem um nem outro)
+    sabeModo: e.sabeModo === true || ('modo' in e && !('sabeModo' in e)),
+    ultima: e.ultima || null, mercados: e.mercados || [],
     pendentes: e.pendentes || [], atividade: e.atividade || [], presenca: e.presenca || {},
   };
 }
@@ -50,7 +54,10 @@ const tentativas = {};
 const ouvintes = new Set();
 
 ctx.quem = () => euNome;
-ctx.v = () => base.v;
+// Estado guardado por uma versão anterior do app (ou vindo de um servidor ainda antigo): pede o estado inteiro
+// uma vez por abertura, para descobrir se o servidor já conhece a compra rápida.
+let pediuTudo = false;
+ctx.v = () => (carregado && !base.sabeModo && !pediuTudo ? -1 : base.v);
 
 function avisar(info) { ouvintes.forEach(fn => { try { fn(info); } catch (e) { console.error(e); } }); }
 
@@ -123,6 +130,7 @@ export function sincronizar() { agendar(0); }
 function agendar(ms) { clearTimeout(timer); timer = setTimeout(ciclo, ms); }
 
 function receber(r, lote) {
+  pediuTudo = true;
   const info = { origem: 'presenca', pegos: [], faltas: [], avisos: r.avisos || [] };
   if (lote.length) {
     const feitos = new Set(r.feitos || []);
@@ -138,7 +146,10 @@ function receber(r, lote) {
   }
   if (r.estado) {
     const novo = normaliza(r.estado);
-    if (carregado) {
+    // Lote com abrir, fechar ou restaurar a lista: os itens mudaram porque EU mexi na lista inteira (o "Desfazer" de
+    // fechar devolve itens pegos pelo outro e "não tinha"); nada disso é novidade do outro celular.
+    const minha = lote.some(o => o.t === 'restaurar' || o.t === 'abrirLista' || o.t === 'fecharLista');
+    if (carregado && !minha) {
       const antes = {}; base.itens.forEach(i => { antes[i.id] = i; });
       novo.itens.forEach(i => {
         const a = antes[i.id];

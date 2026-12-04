@@ -122,6 +122,7 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .compra b{display:block;font:500 16px/24px var(--f);letter-spacing:.15px;overflow-wrap:anywhere}
 [data-pele="m3"] .compra .val{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 12px/16px var(--f);letter-spacing:.5px}
 [data-pele="m3"] .compra .val:empty{display:none}
+[data-pele="m3"] .selo{display:inline-block;margin-bottom:2px;padding:0 8px;border-radius:var(--r-s);background:var(--md-on-primary-container);color:var(--md-primary-container);font:600 11px/20px var(--f);letter-spacing:.5px;text-transform:uppercase}
 /* indicador linear de progresso: trilha de 4, folga de 4, ponto de parada; ondula enquanto há o que pegar.
    A onda é um traço SVG de ponta redonda (js/ui-lista.js põe o <svg> dentro de #cBar): o tracejado mostra só o
    comprimento do progresso (100cqw) e anda junto com o deslocamento, então as pontas ficam paradas e redondas.
@@ -145,6 +146,11 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .resumo{grid-area:3/1/4/-1;margin:6px 4px 0 0;font:400 12px/16px var(--f);letter-spacing:.4px}
 [data-pele="m3"] .resumo:empty{display:none}
 [data-pele="m3"] .compra .acts{grid-area:1/2;display:flex}
+/* "Fechar lista sem salvar" no cartão: botão de texto, só enquanto nada foi pego (js/ui-lista.js tira a classe so-ios) */
+[data-pele="m3"] .compra .lk-fechar{grid-area:4/1/5/-1;justify-self:start;position:relative;height:32px;margin:8px 0 -4px -12px;padding:0 12px;border-radius:16px;color:var(--md-on-primary-container);font:500 14px/20px var(--f);letter-spacing:.1px;text-decoration:underline;text-underline-offset:3px;transition:border-radius var(--d-fast) var(--sp-fast)}
+[data-pele="m3"] .compra .lk-fechar::after{content:"";position:absolute;inset:-8px 0}
+[data-pele="m3"] .compra .lk-fechar:active{border-radius:var(--r-s)}
+[data-pele="m3"] body.modo .compra .lk-fechar{display:none}
 /* Limpar / Fechar lista e Enviar lista ficam no menu "mais opções" da barra do topo */
 [data-pele="m3"] .compra .btn.soft,[data-pele="m3"] #btnShare{display:none}
 /* botão: 40 de altura, todo redondo; ao apertar, os cantos encolhem para 8 (forma muda com mola) */
@@ -251,12 +257,28 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .falta .blk.fech{opacity:.7}
 /* atrás da linha, ao deslizar */
 [data-pele="m3"] .act.del{background:var(--md-error);color:var(--md-on-error)}
+[data-pele="m3"] .act.del.tira{background:var(--md-surface-container-highest);color:var(--md-on-surface-variant)}
 [data-pele="m3"] .act.esq{background:var(--md-aviso-container);color:var(--md-on-aviso-container)}
 [data-pele="m3"] .act.esq.volta{background:var(--md-primary-container);color:var(--md-on-primary-container)}
 [data-pele="m3"] .act button{flex:none;width:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:0 6px;font:500 12px/16px var(--f);letter-spacing:.3px;text-align:center}
 [data-pele="m3"] .act button.cinza{background-color:var(--md-surface-container-highest);color:var(--md-on-surface-variant)}
 [data-pele="m3"] .dica{margin:16px 8px 0;text-align:center;color:var(--md-on-surface-variant);font:400 12px/16px var(--f);letter-spacing:.4px}
 [data-pele="m3"] .empty{padding:40px 16px;text-align:center;color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px}
+[data-pele="m3"] .empty.r{padding:24px 16px 4px}
+/* fim da lista: trazer a lista do mês (compra rápida) e fechar sem salvar */
+[data-pele="m3"] .fim{display:flex;flex-direction:column;align-items:center;margin-top:4px}
+[data-pele="m3"] .fim .linkbtn{margin-top:8px}
+[data-pele="m3"] .fim [data-fim="fechar"]{color:var(--md-on-surface-variant)}
+/* sugestões da compra rápida: chips de toque. Com a compra vazia quebram em linhas; depois, uma fileira que rola */
+[data-pele="m3"] .sugs{margin-top:12px}
+[data-pele="m3"] .sugs-t{margin:0 4px 4px;color:var(--md-on-surface-variant);font:500 14px/20px var(--f);letter-spacing:.1px}
+[data-pele="m3"] .sugs.cheia .sugs-t{text-align:center}
+[data-pele="m3"] .sugs-l{display:flex;gap:8px;overflow-x:auto;margin:0 -16px;padding:8px 16px;scrollbar-width:none}
+[data-pele="m3"] .sugs-l::-webkit-scrollbar{display:none}
+[data-pele="m3"] .sugs.cheia .sugs-l{flex-wrap:wrap;justify-content:center;gap:16px 8px;overflow:visible}
+[data-pele="m3"] .sugs-l button{flex:none;position:relative;display:flex;align-items:center;gap:8px;height:32px;padding:0 16px 0 8px;border-radius:var(--r-s);background-color:var(--item);box-shadow:inset 0 0 0 1px var(--md-outline-variant);color:var(--md-on-surface);font:500 14px/20px var(--f);letter-spacing:.1px;white-space:nowrap}
+[data-pele="m3"] .sugs-l button::after{content:"";position:absolute;inset:-8px 0}
+[data-pele="m3"] .sugs-l button span{font-size:16px;line-height:1}
 
 /* ajuste rápido de quantidade: trio conectado − valor + */
 [data-pele="m3"] .step{flex:none;display:flex;align-items:center;gap:2px}
@@ -291,19 +313,22 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .abrir b{display:block;font:500 16px/24px var(--f);letter-spacing:.15px}
 [data-pele="m3"] .abrir small{display:block;color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px}
 [data-pele="m3"] .abrir .chev{color:var(--md-on-surface-variant)}
-[data-pele="m3"] #fAbrir{background-color:var(--md-primary);color:var(--md-on-primary)}
-[data-pele="m3"] #fAbrir .ic2{background:var(--md-on-primary);color:var(--md-primary)}
-[data-pele="m3"] #fAbrir :is(small,.chev){color:inherit}
+/* lista fechada: folga no fim para o botão flutuante não ficar por cima do último cartão */
+[data-pele="m3"] #fechada{padding-bottom:72px}
+[data-pele="m3"] .abrir.prim{background-color:var(--md-primary);color:var(--md-on-primary)}
+[data-pele="m3"] .abrir.prim .ic2{background:var(--md-on-primary);color:var(--md-primary)}
+[data-pele="m3"] .abrir.prim :is(small,.chev){color:inherit}
 [data-pele="m3"] .auto{margin-left:6px;color:var(--md-on-surface-variant);font:400 12px/16px var(--f);letter-spacing:.4px}
 
 /* ---------- botão flutuante "Adicionar" ----------
    Fica só com o ícone (56) para não tapar a quantidade das linhas; some ao descer a lista, no modo compra,
-   com a busca em foco e enquanto o ajuste rápido de quantidade está aberto. Estendido só com a lista vazia. */
+   com a busca em foco e enquanto o ajuste rápido de quantidade está aberto. Estendido com a lista vazia e, com a
+   lista fechada, como "Nova lista" (js/ui-lista.js põe a classe fab-ext). */
 [data-pele="m3"] .fab{position:fixed;z-index:7;right:max(16px,calc(50% - 304px));bottom:calc(80px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;height:56px;min-width:56px;padding:0 16px;border-radius:var(--r-l);background-color:var(--md-primary);color:var(--md-on-primary);box-shadow:var(--el3);font:500 16px/24px var(--f);letter-spacing:.15px;transition:border-radius var(--d-fast) var(--sp-fast),transform var(--d-def) var(--sp-def),opacity var(--d-ef) var(--ef),translate var(--d-def) var(--sp-def)}
 [data-pele="m3"] .fab span{max-width:0;padding:0;opacity:0;overflow:hidden;white-space:nowrap;transition:max-width var(--d-def) var(--sp-def),padding var(--d-def) var(--sp-def),opacity var(--d-ef) var(--ef)}
-[data-pele="m3"] #vLista:has(#list>.empty:only-child) .fab span{max-width:120px;padding:0 4px 0 8px;opacity:1}
+[data-pele="m3"] #vLista.fab-ext .fab span{max-width:120px;padding:0 4px 0 8px;opacity:1}
 [data-pele="m3"] .fab:active{border-radius:var(--r-xl)}
-[data-pele="m3"] body:is(.fab-min,.modo) .fab,[data-pele="m3"] #vLista:has(.step.rapido) .fab,[data-pele="m3"] #vLista:has(#q:focus) .fab,[data-pele="m3"] #vLista:has(#corpo[hidden]) .fab,[data-pele="m3"] #vLista:has(#aberta[hidden]) .fab{transform:scale(.4);opacity:0;pointer-events:none}
+[data-pele="m3"] body:is(.fab-min,.modo) .fab,[data-pele="m3"] #vLista:has(.step.rapido) .fab,[data-pele="m3"] #vLista:has(#q:focus) .fab,[data-pele="m3"] #vLista:has(#corpo[hidden]) .fab{transform:scale(.4);opacity:0;pointer-events:none}
 /* sobe a altura real do snackbar (js/pele.js mede e grava --toast-h) */
 [data-pele="m3"] body:has(#toast:not([hidden]):not(.forte)) .fab{translate:0 calc(-12px - var(--toast-h,48px))}
 
@@ -312,7 +337,6 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 @keyframes m3-menu{from{transform:scale(.8);opacity:0}}
 [data-pele="m3"] .menu button{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:0 16px 0 12px;text-align:left;color:var(--md-on-surface);font:500 14px/20px var(--f);letter-spacing:.1px}
 [data-pele="m3"] .menu svg{color:var(--md-on-surface-variant)}
-[data-pele="m3"] #mLimpar[data-modo="fechar"] .m-limpar,[data-pele="m3"] #mLimpar:not([data-modo="fechar"]) .m-fechar{display:none!important}
 [data-pele="m3"] #vLista:has(#aberta[hidden]) #btnMais{display:none}
 
 /* ---------- barra de navegação: 64 de altura, indicador em pílula 56×32, ícone cheio na aba ativa ---------- */

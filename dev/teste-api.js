@@ -104,6 +104,7 @@ async function testes(servidor) {
   ok(Array.isArray(e.secoes) && e.secoes.length === 13 && e.secoes[0] === 'Mercearia' && e.secoes[12] === 'Outros', 'seções na ordem padrão');
   ok(Array.isArray(e.unidades) && e.unidades.includes('kg') && Array.isArray(e.pistas) && e.pistas.length > 5, 'unidades e pistas');
   ok(e.aberta === true && e.ultima === null && e.mercados.length === 0 && e.pendentes.length === 0, 'lista aberta, sem compras nem pendentes');
+  igual(e.modo, 'completa', 'estado.modo começa "completa"');
   ok(Array.isArray(e.atividade) && e.atividade.length === 0, 'atividade começa vazia');
   ok(typeof e.presenca.Ana === 'number' && Date.now() - e.presenca.Ana < 5000, 'presença registra quem chamou');
 
@@ -376,6 +377,204 @@ async function testes(servidor) {
   ok(r.estado.pendentes.find(p => p.url === urlG).pronto === true, 'verificarPendentes marca como pronto o que a SEFAZ liberou');
   r = await sync('Ana', [op('descartarPendente', { url: urlP }), op('descartarPendente', { url: urlG })]);
   igual(r.estado.pendentes.length, 0, 'descartarPendente tira da lista');
+
+  secao('Compra rápida');
+  const cebola = acha(e, 'Cebola').id;
+  const prop = k => JSON.parse(fs.readFileSync(DADOS, 'utf8')).props[k];
+  r = await sync('Ana', [op('abrirLista'), op('marcar', { item: arroz, valor: true }), op('fecharLista')]);
+  igual([r.estado.aberta, r.estado.modo], [false, 'completa'], 'lista fechada, modo normal');
+  r = await sync('Ana', [op('abrirLista', { modo: 'rapida' })]);
+  e = r.estado;
+  igual([e.aberta, e.modo], [true, 'rapida'], 'abrirLista com modo "rapida" abre a compra rápida');
+  ok(e.itens.every(i => i.qtd === 0 && !i.pego && !i.falta && i.obs === ''), 'tudo com quantidade 0 (ninguém precisa desta vez)');
+  ok(e.itens.some(i => i.padrao > 0) && porId(e, arroz).padrao === 1, 'a quantidade de costume não muda');
+  igual([e.atividade[0].q, e.atividade[0].t, e.atividade[0].n], ['Ana', 'abriu', 'compra rápida'], 'atividade: abriu uma compra rápida');
+  igual(prop('listaModo'), 'rapida', 'o modo fica na Property listaModo (sem coluna nova)');
+  r = await sync('Bia', [], 0);
+  igual(r.estado.modo, 'rapida', 'o outro celular recebe o modo');
+  r = await sync('Ana', [op('ajustar', { item: tomate, qtd: 2 }), op('ajustar', { item: cebola, qtd: 1 }), op('marcar', { item: tomate, valor: true })]);
+  r = await sync('Bia', [op('marcar', { item: cebola, valor: true }), op('ajustar', { item: cafe, qtd: 1, obs: 'moído' }), op('ajustar', { item: fuba, qtd: 2 }), op('falta', { item: fuba, valor: true })]);
+  const pilha = hex8();
+  r = await sync('Bia', [op('salvarItem', { item: pilha, d: { nome: 'Pilha', secao: 'Outros', padrao: 0, un: 'un', qtd: 4, preco: null, obs: '' } })]);
+  e = r.estado;
+  igual([porId(e, pilha).padrao, porId(e, pilha).qtd], [0, 4], 'item novo na compra rápida: de costume 0, nesta compra 4');
+  igual(e.itens.filter(i => i.qtd > 0).map(i => i.nome).sort(), ['Café', 'Cebola', 'Fubá', 'Pilha', 'Tomate'], 'só o que foi posto está na compra');
+
+  secao('Fechar e desfazer (restaurar)');
+  {
+    const canon = est => est.itens.map(i => [i.id, i.qtd, i.pego, i.por, !!i.quando, i.obs, i.falta]);
+    const antes = canon(e);
+    const retrato = { modo: 'rapida', itens: e.itens.filter(i => i.qtd > 0 || i.pego || i.obs || i.falta).map(i => ({ id: i.id, qtd: i.qtd, pego: i.pego, por: i.por, quando: i.quando, obs: i.obs, falta: i.falta })) };
+    const hTom = porId(e, tomate).quando;
+    r = await sync('Ana', [op('fecharLista')]);
+    e = r.estado;
+    ok(e.aberta === false && e.modo === 'completa' && e.itens.every(i => !i.pego && i.qtd === i.padrao), 'fechar desmarca tudo e volta ao modo normal');
+    igual(prop('listaModo'), undefined, 'fechar apaga a Property listaModo');
+    const desfaz = op('restaurar', retrato);
+    r = await sync('Ana', [desfaz]);
+    e = r.estado;
+    igual(r.feitos, [desfaz.id], 'restaurar entra em feitos');
+    igual([e.aberta, e.modo], [true, 'rapida'], 'restaurar reabre a lista no modo em que estava');
+    igual(canon(e), antes, 'restaurar devolve quantidades, quem pegou, observações e faltas');
+    igual([porId(e, tomate).por, porId(e, cebola).por, porId(e, cafe).obs, porId(e, fuba).falta, porId(e, pilha).qtd], ['Ana', 'Bia', 'moído', true, 4], 'itens pegos por duas pessoas voltam com o dono certo');
+    igual(porId(e, tomate).quando, hTom, 'a hora em que foi pego também volta');
+    igual([e.atividade[0].q, e.atividade[0].t], ['Ana', 'reabriu'], 'atividade: reabriu');
+    const vR = v;
+    r = await sync('Ana', [desfaz]);
+    ok(r.v === vR && r.estado === undefined, 'restaurar reenviada (mesmo id) não muda nada');
+    r = await sync('Bia', [op('marcar', { item: cafe, valor: true })]);
+    const outra = op('restaurar', retrato);
+    r = await sync('Ana', [outra]);
+    igual(r.feitos, [outra.id], 'outra restaurar (id novo) com a lista aberta entra em feitos…');
+    ok(porId(r.estado, cafe).pego === true && porId(r.estado, cafe).por === 'Bia' && r.estado.atividade[0].t !== 'reabriu', '…mas não desfaz o que foi feito depois (só vale com a lista fechada)');
+    r = await sync('Bia', [op('marcar', { item: cafe, valor: false })]);
+    r = await sync('Ana', [op('fecharLista'), op('abrirLista'), op('marcar', { item: arroz, valor: true }), op('restaurar', retrato)]);
+    ok(r.estado.modo === 'completa' && porId(r.estado, arroz).pego && !porId(r.estado, tomate).pego, 'se alguém já abriu outra lista, o desfazer atrasado não passa por cima');
+    r = await sync('Ana', [op('fecharLista'), op('restaurar', { modo: 'rapida', itens: [{ id: 'naoexiste', qtd: 2, pego: true, por: 'Ana' }, null, { id: tomate, qtd: -1, pego: true, por: 'Ana' }, { id: cebola, qtd: 3, pego: true, por: '  Zé   do   Mercado  ', obs: ' =x ' }] })]);
+    e = r.estado;
+    igual([porId(e, tomate).qtd, porId(e, tomate).pego, porId(e, cebola).qtd, porId(e, cebola).por, porId(e, cebola).obs], [0, false, 3, 'Zé do Mercado', 'x'], 'restaurar ignora item que sumiu e limpa os campos');
+    igual(e.itens.filter(i => i.qtd > 0).length, 1, 'e o resto fica no ponto de partida da compra rápida (0)');
+  }
+
+  secao('Limpar, trazer a lista do mês e finalizar na compra rápida');
+  r = await sync('Ana', [op('ajustar', { item: tomate, qtd: 2 }), op('limpar')]);
+  e = r.estado;
+  ok(e.aberta === true && e.modo === 'rapida' && e.itens.every(i => i.qtd === 0 && !i.pego && i.obs === ''), 'limpar na compra rápida esvazia a compra e continua rápida (não traz a lista do mês)');
+  r = await sync('Ana', [op('ajustar', { item: tomate, qtd: 2, obs: 'maduro' }), op('marcar', { item: tomate, valor: true }), op('abrirLista', { manter: true })]);
+  e = r.estado;
+  igual([e.modo, porId(e, tomate).pego, porId(e, tomate).por, porId(e, tomate).qtd, porId(e, tomate).obs], ['completa', true, 'Ana', 2, 'maduro'], 'abrirLista com manter traz a lista do mês e preserva o que já foi pego');
+  ok(e.itens.filter(i => i.id !== tomate).every(i => i.qtd === i.padrao && !i.pego), 'o resto entra com a quantidade de costume');
+  igual([e.atividade[0].t, e.atividade[0].n], ['abriu', 'lista do mês'], 'atividade: trouxe a lista do mês');
+  igual(prop('listaModo'), undefined, 'trazer a lista do mês apaga a Property listaModo');
+  {
+    const compraR = hex8();
+    r = await sync('Bia', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: tomate, qtd: 2, preco: 4.5 }), op('ajustar', { item: cebola, qtd: 1 }),
+      op('marcar', { item: tomate, valor: true }), op('finalizar', { compra: compraR, info: { data: '2026-12-01', mercado: 'Feira', total: '' } })]);
+    e = r.estado;
+    igual(e.ultima, { data: '2026-12-01', mercado: 'Feira', total: 9, itens: 1, origem: 'app' }, 'finalizar a compra rápida: só o item pego, total somado');
+    ok(e.aberta === false && e.modo === 'completa' && e.itens.every(i => i.qtd === i.padrao && !i.pego), 'depois de finalizar: lista fechada, modo normal, quantidades de costume');
+    h = await api({ acao: 'historico', quem: 'Ana' });
+    igual(h.itens.filter(i => i.c === compraR).map(i => [i.n, i.q, i.t]), [['Tomate', 2, 9]], 'histórico da compra rápida tem só o que foi pego');
+    r = await sync('Ana', [op('excluirCompra', { compra: compraR })]);
+  }
+  r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: tomate, qtd: 1 })]);
+  r = await sync('Antigo', [op('abrirLista')]);
+  e = r.estado;
+  ok(e.aberta === true && e.modo === 'completa' && e.itens.every(i => i.qtd === i.padrao && !i.pego), 'cliente antigo (abrirLista sem modo) abre a lista do mês inteira');
+  r = await sync('Antigo', [op('abrirLista', { modo: 'outra coisa' })]);
+  igual(r.estado.modo, 'completa', 'modo desconhecido vale como lista do mês');
+  r = await sync('Ana', [op('remover', { item: pilha }), op('fecharLista')]);
+
+  secao('Fechar + desfazer com o outro celular no meio (retrato do servidor)');
+  {
+    const nComp = async () => (await api({ acao: 'historico', quem: 'Ana' })).compras.length;
+    r = await sync('Ana', [op('abrirLista'), op('marcar', { item: arroz, valor: true })]);
+    // O retrato que o celular da Ana (sem internet) tem: só o Arroz dela.
+    const velho = { modo: 'completa', itens: [{ id: arroz, qtd: porId(r.estado, arroz).qtd, pego: true, por: 'Ana', quando: porId(r.estado, arroz).quando, obs: '', falta: false }] };
+    r = await sync('Bia', [op('marcar', { item: cafe, valor: true }), op('ajustar', { item: tomate, qtd: 6, obs: 'maduro' }), op('falta', { item: fuba, valor: true })]);
+    const f = op('fecharLista');
+    r = await sync('Ana', [f, op('restaurar', Object.assign({ de: f.id }, velho))]);
+    e = r.estado;
+    igual([e.aberta, e.modo], [true, 'completa'], 'fechar + desfazer que chegam atrasados reabrem a lista');
+    igual([porId(e, arroz).por, porId(e, cafe).pego, porId(e, cafe).por, porId(e, tomate).qtd, porId(e, tomate).obs, porId(e, fuba).falta], ['Ana', true, 'Bia', 6, 'maduro', true],
+      'com "de", vale o retrato do servidor: o que a Bia fez no meio-tempo não se perde');
+    // Em lotes separados (o fechar já tinha subido; o desfazer vem depois).
+    const f2 = op('fecharLista');
+    r = await sync('Ana', [f2]);
+    ok(r.estado.aberta === false, 'fechou');
+    r = await sync('Ana', [op('restaurar', Object.assign({ de: f2.id }, velho))]);
+    e = r.estado;
+    igual([e.aberta, porId(e, cafe).por, porId(e, tomate).qtd, porId(e, fuba).falta], [true, 'Bia', 6, true], 'em lotes separados o retrato do servidor também vale');
+    // 'de' que o servidor não conhece (retrato vencido): cai no retrato da op.
+    r = await sync('Ana', [op('fecharLista')]);
+    r = await sync('Ana', [op('restaurar', Object.assign({ de: uuid() }, velho))]);
+    e = r.estado;
+    igual([e.aberta, porId(e, arroz).por, porId(e, cafe).pego, porId(e, tomate).qtd], [true, 'Ana', false, porId(e, tomate).padrao], 'sem retrato no servidor, vale o que veio na op');
+    // O outro finalizou enquanto este estava sem internet: fechar + desfazer atrasados não reabrem a compra finalizada.
+    const antes = await nComp();
+    r = await sync('Bia', [op('marcar', { item: cafe, valor: true }), op('finalizar', { compra: hex8(), info: { data: '2026-11-02', mercado: 'Feira', total: 5 } })]);
+    ok(r.estado.aberta === false, 'Bia finalizou a compra');
+    const f3 = op('fecharLista');
+    r = await sync('Ana', [f3, op('restaurar', Object.assign({ de: f3.id }, velho))]);
+    e = r.estado;
+    ok(e.aberta === false && e.itens.every(i => !i.pego), 'o fechar que já achou a lista fechada não é desfeito: a lista continua fechada');
+    igual(await nComp(), antes + 1, 'e a compra da Bia continua no histórico, uma vez só');
+  }
+
+  secao('Ops atrasadas: trazer a lista do mês e marcar item fora da compra');
+  {
+    r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: tomate, qtd: 1 })]);
+    // A tela da Bia ainda mostrava a lista do mês: ela marca o Arroz, que não está na compra rápida.
+    const m = op('marcar', { item: arroz, valor: true });
+    r = await sync('Bia', [m]);
+    e = r.estado;
+    ok(!porId(e, arroz).pego && porId(e, arroz).qtd === 0, 'marcar item com quantidade 0 não marca');
+    ok(r.avisos.length === 1 && r.avisos[0].op === m.id && /não está nesta compra/.test(r.avisos[0].msg), 'e o servidor avisa quem marcou');
+    r = await sync('Bia', [op('marcar', { item: tomate, valor: true }), op('finalizar', { compra: hex8(), info: { data: '2026-11-03', mercado: 'Feira', total: 3 } })]);
+    ok(r.estado.aberta === false && r.estado.ultima.itens === 1, 'Bia finaliza a compra rápida (1 item)');
+    r = await sync('Ana', [op('abrirLista', { manter: true })]);
+    igual([r.estado.aberta, r.estado.modo], [false, 'completa'], '"trazer a lista do mês" que chega depois de finalizar não abre a lista do mês');
+    ok(r.estado.atividade[0].t === 'finalizou', 'nem entra na atividade');
+    r = await sync('Ana', [op('abrirLista'), op('ajustar', { item: cafe, qtd: 0 }), op('abrirLista', { manter: true })]);
+    ok(r.estado.aberta === true && porId(r.estado, cafe).qtd === 0, 'com a lista do mês aberta também não faz nada (o que está fora desta vez continua fora)');
+    r = await sync('Ana', [op('fecharLista'), op('abrirLista', { manter: true })]);
+    ok(r.estado.aberta === false, 'e com a lista fechada sem salvar, idem');
+  }
+
+  secao('Cupom e compra rápida');
+  {
+    const urlN = n => 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + String(n).repeat(44) + '|2|1|1|ABCDEF';
+    const ler = async n => (await api({ acao: 'lerCupom', quem: 'Ana', url: urlN(n) })).nota;
+    const decide = nt => nt.linhas.map(l => {
+      const base = { nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao };
+      return l.itemId ? Object.assign(base, { acao: 'item', itemId: l.itemId }) : Object.assign(base, { acao: 'so', nome: l.nomeNovo });
+    });
+    const hist = async () => (await api({ acao: 'historico', quem: 'Ana' })).compras;
+    r = await sync('Ana', [op('salvarItem', { item: arroz, d: { nome: 'Arroz', secao: 'Mercearia', padrao: 5, un: 'un' } })]);
+    // 1) Compra do mês finalizada pelo app; depois uma compra rápida aberta; aí chega o cupom da compra do mês.
+    const c1 = hex8();
+    r = await sync('Ana', [op('abrirLista'), op('marcar', { item: arroz, valor: true }), op('finalizar', { compra: c1, info: { data: nota.data, mercado: 'Mercado', total: 90 } })]);
+    r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: tomate, qtd: 1 }), op('ajustar', { item: cebola, qtd: 2 }), op('marcar', { item: cebola, valor: true })]);
+    let n2 = await ler(1);
+    igual(n2.substituir && [n2.substituir.id, n2.substituir.rapida], [c1, undefined], 'o cupom do dia oferece substituir a compra do mês lançada pelo app');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: n2, decisoes: decide(n2), opc: { substituirId: c1, atualizarPadrao: true } });
+    e = r.estado;
+    igual([e.aberta, e.modo], [true, 'rapida'], 'substituir uma compra já lançada não fecha a compra rápida que está aberta');
+    igual([porId(e, tomate).qtd, porId(e, cebola).qtd, porId(e, cebola).pego, porId(e, cebola).por], [1, 2, true, 'Ana'], 'e não mexe no que está nela');
+    igual([porId(e, arroz).padrao, porId(e, arroz).qtd, porId(e, arroz).preco], [1, 0, 27.9], 'o cupom da compra do mês atualiza o costume e o preço, sem pôr o item na compra rápida');
+    let hc = await hist();
+    ok(!hc.some(c => c.id === c1) && hc.some(c => c.origem === 'cupom' && c.total === 96.6 && c.data === nota.data), 'a compra do app foi trocada pela do cupom no histórico');
+    // 2) Cupom de outra compra, sem substituir, com item pego na compra rápida que não está no cupom: não encerra.
+    r = await sync('Ana', [op('salvarItem', { item: arroz, d: { nome: 'Arroz', secao: 'Mercearia', padrao: 5, un: 'un' } })]);
+    n2 = await ler(2);
+    ok(decide(n2).every(d => d.itemId !== cebola), '(a Cebola não está no cupom de teste)');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: n2, decisoes: decide(n2), opc: { atualizarPadrao: true } });
+    e = r.estado;
+    igual([e.aberta, e.modo, porId(e, cebola).pego], [true, 'rapida', true], 'cupom sem nenhum item pego da compra rápida não a encerra');
+    igual(porId(e, arroz).padrao, 5, 'com compra rápida aberta e sem substituir, o cupom não mexe na quantidade de costume');
+    // 3) Compra rápida finalizada pelo app; o cupom dela substitui e NÃO reescreve a lista do mês.
+    const c2 = hex8(); const pilha2 = hex8();
+    r = await sync('Ana', [op('salvarItem', { item: pilha2, d: { nome: 'Pilha AA', secao: 'Outros', padrao: 0, un: 'un', qtd: 1 } }), op('ajustar', { item: arroz, qtd: 1 }),
+      op('marcar', { item: arroz, valor: true }), op('marcar', { item: pilha2, valor: true }), op('finalizar', { compra: c2, info: { data: nota.data, mercado: 'Feira', total: 30 } })]);
+    ok(r.estado.aberta === false && String(prop('comprasRapidas')).split(',').indexOf(c2) >= 0, 'a compra rápida finalizada fica anotada (Property comprasRapidas)');
+    const padTomate = porId(r.estado, tomate).padrao;
+    n2 = await ler(3);
+    igual(n2.substituir && [n2.substituir.id, n2.substituir.rapida], [c2, true], 'lerCupom avisa que a compra a substituir foi uma compra rápida');
+    const dec3 = decide(n2); dec3[dec3.length - 1] = Object.assign({}, dec3[dec3.length - 1], { acao: 'novo', itemId: '', nome: 'Coisa do cupom' });
+    r = await api({ acao: 'confirmarCupom', quem: 'Antigo', nota: n2, decisoes: dec3, opc: { substituirId: c2, atualizarPadrao: true } });
+    e = r.estado;
+    igual([porId(e, arroz).padrao, porId(e, tomate).padrao, porId(e, pilha2).padrao], [5, padTomate, 0], 'cupom de compra rápida não reescreve a quantidade de costume (mesmo com atualizarPadrao do app antigo)');
+    igual(porId(e, arroz).preco, 27.9, 'os preços continuam sendo atualizados');
+    igual(acha(e, 'Coisa do cupom') && acha(e, 'Coisa do cupom').padrao, 0, 'item novo do cupom de uma compra rápida nasce com costume 0 (não entra na lista do mês)');
+    ok(e.aberta === false, 'a lista continua fechada');
+    // 4) Compra rápida aberta, item pego que está no cupom, sem finalizar: o cupom encerra a compra (como na lista do mês).
+    r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: arroz, qtd: 2 }), op('marcar', { item: arroz, valor: true })]);
+    n2 = await ler(4);
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: n2, decisoes: decide(n2), opc: { atualizarPadrao: true } });
+    e = r.estado;
+    igual([e.aberta, e.modo, porId(e, arroz).pego, porId(e, arroz).padrao, porId(e, arroz).qtd], [false, 'completa', false, 5, 5], 'cupom da própria compra rápida (item pego está nele) encerra a compra sem mexer no costume');
+    r = await sync('Ana', [op('remover', { item: pilha2 }), op('remover', { item: acha(e, 'Coisa do cupom').id })]);
+  }
 
   secao('Limites');
   {

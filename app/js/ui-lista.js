@@ -2,8 +2,9 @@
 // progresso, finalizar, lista fechada, atividade e envio por texto.
 
 import { $, esc, brl, n2, qtxt, parseN, hojeISO, dataLonga, ic, normal, toast, pedir, abrirFolha, fecharFolha, vibrar, uid8,
-  haQuanto, adivinha, passo, pref, salvarPref, compartilhar, CHECK } from './util.js';
+  haQuanto, adivinha, passo, pref, salvarPref, compartilhar, CHECK, SEC_IC } from './util.js';
 import { S, enviar, aoMudar, eu, status, pendentes, agoraServidor, mensagemErro } from './store.js';
+import { retratoDaCompra } from './ops.js';
 import { abrirItem } from './ui-item.js';
 import { abrirCupom } from './ui-cupom.js';
 import { invalidarHistorico } from './ui-hist.js';
@@ -16,15 +17,48 @@ let modo = pref('modo') === '1';
 let busca = '';
 let ajustando = null, tAjuste = 0;
 let flash = new Set();
-const apagando = {};
+const apagando = {};   // id → { t: temporizador, op: o que vai para o servidor quando o tempo de desfazer acabar }
 const colapso = {};
+const AVULSOS = '__avulsos';   // bloco "Fora da lista do mês" (itens de costume 0); nasce recolhido
 let sw = null, arrastando = false, ignoraClique = false, sujo = false, tLongo = 0;
 let trava = null;
 let pronto = false;
+let semRolar = false;   // foco na busca sem rolar a tela (ver abrirRapida)
 
 const E = () => S.estado;
 const itensVisiveis = () => E().itens.filter(i => !apagando[i.id]);
 const acha = id => E().itens.find(i => i.id === id);
+// Compra rápida: a lista começa vazia e a tela mostra só o que foi posto nela (o resto fica com quantidade 0, escondido).
+const rapida = () => E().aberta !== false && E().modo === 'rapida';
+// O servidor já conhece a compra rápida e o "restaurar"? (Codigo.gs publicado depois do app: até lá, tudo como antes.)
+const servidorNovo = () => S.base.sabeModo === true;
+
+/* ---------- sugestões da compra rápida ---------- */
+// Os itens mais prováveis: os que mais aparecem no histórico guardado neste aparelho; no empate (ou sem histórico),
+// primeiro o que se compra toda semana (hortifrúti, padaria, laticínios).
+const PRIO = ['Verduras e legumes', 'Frutas', 'Padaria e biscoitos', 'Laticínios e frios'];
+let freq = null, freqEm = 0;
+function frequencia() {
+  if (freq && Date.now() - freqEm < 60000) return freq;
+  freq = {}; freqEm = Date.now();
+  try {
+    const g = JSON.parse(localStorage.getItem('mercado:hist') || 'null'), visto = new Set();
+    ((g && g.itens) || []).forEach(x => {
+      if (!x || !x.i || visto.has(x.c + '|' + x.i)) return;
+      visto.add(x.c + '|' + x.i); freq[x.i] = (freq[x.i] || 0) + 1;
+    });
+  } catch (_) {}
+  return freq;
+}
+function sugestoes(its, vazia) {
+  const f = frequencia(), pr = s => { const k = PRIO.indexOf(s); return k < 0 ? PRIO.length : k; };
+  const l = its.filter(i => i.qtd <= 0)
+    .sort((a, b) => (f[b.id] || 0) - (f[a.id] || 0) || pr(a.secao) - pr(b.secao) || a.ordem - b.ordem).slice(0, vazia ? 12 : 10);
+  if (!l.length) return '';
+  return `<div class="sugs ${vazia ? 'cheia' : ''}"><div class="sugs-t">${vazia ? 'Toque para pôr na compra' : 'Pôr mais'}</div><div class="sugs-l">`
+    + l.map(i => `<button type="button" data-sug="${esc(i.id)}"><span aria-hidden="true">${(SEC_IC[i.secao] || SEC_IC.Outros)[0]}</span>${esc(i.nome)}</button>`).join('')
+    + '</div></div>';
+}
 
 /* ---------- status e presença ---------- */
 function renderStatus() {
@@ -48,22 +82,24 @@ function renderPresenca() {
 }
 
 /* ---------- lista ---------- */
-function linha(i, agora) {
+function linha(i, agora, rap) {
   const skip = i.qtd <= 0, nt = i.falta && !skip, on = i.pego && !skip, outro = on && i.por && i.por !== eu();
   const det = [];
-  if (skip) det.push('Não precisa desta vez');
+  if (skip) det.push(i.padrao > 0 ? 'Não precisa desta vez' : 'Só quando precisar');
   if (nt) det.push('<span class="nt-t">Não tinha no mercado</span>');
   if (outro) det.push(`<span class="quem"><i class="av-p so-m3" aria-hidden="true">${esc(String(i.por).trim().charAt(0).toUpperCase())}</i>pego por ${esc(i.por)}${i.quando ? ' · ' + esc(haQuanto(i.quando, agora)) : ''}</span>`);
   if (i.obs) det.push(esc(i.obs));
   if (i.preco) det.push(esc(brl(i.preco) + (i.un === 'un' ? '' : ' / ' + i.un)));
   const id = esc(i.id);
   const esq = skip ? `<div class="act esq volta"><button type="button" data-a="pular" tabindex="-1">${ico('volta')}Precisa desta vez</button></div>`
-    : `<div class="act esq"><button type="button" data-a="falta" tabindex="-1">${nt ? ico('ok') + 'Tinha, sim' : ico('naoTinha') + 'Não tinha'}</button><button type="button" class="cinza" data-a="pular" tabindex="-1">${ico('fora')}Fora desta vez</button></div>`;
+    : `<div class="act esq"><button type="button" data-a="falta" tabindex="-1">${nt ? ico('ok') + 'Tinha, sim' : ico('naoTinha') + 'Não tinha'}</button>${rap ? '' : `<button type="button" class="cinza" data-a="pular" tabindex="-1">${ico('fora')}Fora desta vez</button>`}</div>`;
   const q = ajustando === i.id && !skip
     ? `<span class="step rapido" data-st="${id}"><button type="button" data-d="-1" aria-label="Menos">−</button><b class="num">${esc(qtxt(i.qtd, i.un))}</b><button type="button" data-d="1" aria-label="Mais">+</button></span>`
-    : `<button type="button" class="qty num ${i.qtd !== i.padrao ? 'mudou' : ''}" data-q="${id}" aria-label="Quantidade de ${esc(i.nome)}: ${skip ? 'fora desta compra' : esc(qtxt(i.qtd, i.un))}">${skip ? '—' : esc(qtxt(i.qtd, i.un))}</button>`;
+    : `<button type="button" class="qty num ${i.qtd !== i.padrao && !rap ? 'mudou' : ''}" data-q="${id}" aria-label="Quantidade de ${esc(i.nome)}: ${skip ? 'fora desta compra' : esc(qtxt(i.qtd, i.un))}">${skip ? '—' : esc(qtxt(i.qtd, i.un))}</button>`;
+  // Na compra rápida, arrastar para a esquerda só tira o item desta compra (apagar de vez fica na folha do item).
+  const dir = rap ? `<button type="button" data-a="pular" tabindex="-1">${ico('fora')}Tirar</button>` : `<button type="button" data-a="del" tabindex="-1">${ico('lixo')}Apagar</button>`;
   return `<div class="sw ${on ? 'on' : ''} ${skip ? 'skip' : ''} ${nt ? 'nt' : ''} ${outro ? 'outro' : ''}" data-id="${id}">`
-    + `<div class="act del"><button type="button" data-a="del" tabindex="-1">${ico('lixo')}Apagar</button></div>${esq}`
+    + `<div class="act del ${rap ? 'tira' : ''}">${dir}</div>${esq}`
     + `<div class="row ${flash.has(i.id) ? 'flash' : ''}" data-id="${id}" role="checkbox" aria-checked="${on}" tabindex="0"><span class="circ">${CHECK}</span>`
     + `<div class="body"><span class="txt"><span class="nm">${esc(i.nome)}</span>${det.length ? `<span class="dt num">${det.join('<span class="sp"> · </span>')}</span>` : ''}</span>${q}`
     + `<button type="button" class="mais" data-mais="${id}" aria-label="Editar ${esc(i.nome)}">${ico('mais')}</button></div></div></div>`;
@@ -85,11 +121,13 @@ export function renderLista() {
   if (!pronto) return;
   if (arrastando) { sujo = true; return; }
   sujo = false;
-  const est = E(), its = itensVisiveis(), agora = agoraServidor();
+  const est = E(), its = itensVisiveis(), agora = agoraServidor(), rap = rapida();
   renderStatus(); renderPresenca();
 
-  const grupos = {};
-  its.forEach(i => (grupos[i.secao] = grupos[i.secao] || []).push(i));
+  // Compra rápida: só o que foi posto nela. Lista do mês: os itens de costume 0 que não estão nesta compra (criados numa
+  // compra rápida, "só desta vez") não viram linha cinza no meio das seções; vão para um bloco recolhido no fim.
+  const grupos = {}, avulsos = rap ? [] : its.filter(i => i.qtd <= 0 && i.padrao <= 0);
+  (rap ? its.filter(i => i.qtd > 0) : its.filter(i => i.qtd > 0 || i.padrao > 0)).forEach(i => (grupos[i.secao] = grupos[i.secao] || []).push(i));
   const ordem = est.secoes.concat(Object.keys(grupos).filter(s => est.secoes.indexOf(s) < 0));
   let h = '';
   ordem.forEach(sec => {
@@ -99,25 +137,42 @@ export function renderLista() {
     const done = need.length > 0 && b + f === need.length;
     const fech = colapso[sec] === true || (filtro && done && colapso[sec] !== false);
     h += `<div class="blk ${done ? 'done' : ''} ${need.length ? '' : 'vazia'} ${fech ? 'fech' : ''}"><button type="button" class="sec-h" data-sec="${esc(sec)}" aria-expanded="${!fech}">${ic(sec)}<span>${esc(sec)}</span>`
-      + `<small class="num">${done ? '✓ ' : ''}${b}/${need.length}${f ? ' · ' + f + ' não tinha' : ''}</small>${ico('seta')}</button><div class="group">${g.map(i => linha(i, agora)).join('')}</div></div>`;
+      + `<small class="num">${done ? '✓ ' : ''}${b}/${need.length}${f ? ' · ' + f + ' não tinha' : ''}</small>${ico('seta')}</button><div class="group">${g.map(i => linha(i, agora, rap)).join('')}</div></div>`;
   });
+  if (avulsos.length && h) {
+    const fech = colapso[AVULSOS] !== false;
+    avulsos.sort((a, b) => normal(a.nome) < normal(b.nome) ? -1 : 1);
+    h += `<div class="blk vazia avulsos ${fech ? 'fech' : ''}"><button type="button" class="sec-h" data-sec="${AVULSOS}" aria-expanded="${!fech}">${ic('Outros')}<span>Fora da lista do mês</span>`
+      + `<small class="num">${avulsos.length}</small>${ico('seta')}</button><div class="group">${avulsos.map(i => linha(i, agora, false)).join('')}</div></div>`;
+  }
   const c = contas(its);
   const list = $('list');
+  // Sempre no fim da lista: o caminho para voltar à tela inicial sem salvar nada.
+  const fim = '<div class="fim">' + (rap ? '<button type="button" class="linkbtn" data-fim="mes">Trazer a lista do mês</button>' : '')
+    + '<button type="button" class="linkbtn" data-fim="fechar">Fechar lista sem salvar</button></div>';
   if (!S.carregado) {
     list.innerHTML = status() === 'offline'
       ? '<p class="empty">Sem internet para buscar a lista pela primeira vez.<br>Assim que a conexão voltar ela aparece aqui.</p>'
       : '<div class="spin"><i></i>Carregando a lista…</div>';
+  } else if (!h && rap) {
+    list.innerHTML = '<p class="empty r">O que está faltando em casa?<br>Escreva no campo de busca ou toque numa sugestão.</p>' + sugestoes(its, true) + fim;
   } else if (!h) {
-    list.innerHTML = '<p class="empty">A lista está vazia.<br>Escreva no campo acima para pôr o primeiro item.</p>';
+    list.innerHTML = '<p class="empty">A lista está vazia.<br>Escreva no campo acima para pôr o primeiro item.</p>' + fim;
   } else {
     const tudo = c.tot && c.on + c.nt === c.tot;
-    list.innerHTML = (tudo ? `<p class="empty" style="padding-bottom:0">${c.on ? 'Pegou tudo. Bora pro caixa e finalizar a compra.' : 'Nada mais para pegar.'}</p>` : '') + h
-      + '<p class="dica">Toque no item para marcar. Arraste para a esquerda para apagar; para a direita para dizer que não tinha ou tirar desta compra. Segure o dedo para editar.</p>';
+    list.innerHTML = (rap ? sugestoes(its, false) : '')
+      + (tudo ? `<p class="empty" style="padding-bottom:0">${c.on ? 'Pegou tudo. Bora pro caixa e finalizar a compra.' : 'Nada mais para pegar.'}</p>` : '') + h
+      + (rap ? '<p class="dica">Toque no item para marcar. Arraste para a esquerda para tirar da compra; para a direita para dizer que não tinha. Segure o dedo para editar.</p>'
+        : '<p class="dica">Toque no item para marcar. Arraste para a esquerda para apagar; para a direita para dizer que não tinha ou tirar desta compra. Segure o dedo para editar.</p>')
+      + fim;
   }
   flash = new Set();
 
   // cartão de progresso
-  $('cProg').textContent = !S.carregado ? '…' : c.on ? `${c.on} de ${c.tot} pegos` : `${c.tot} ${c.tot === 1 ? 'item' : 'itens'} na lista`;
+  $('cSelo').hidden = !rap;
+  $('cProg').textContent = !S.carregado ? '…' : c.on ? `${c.on} de ${c.tot} pegos`
+    : rap ? (c.tot ? `${c.tot} ${c.tot === 1 ? 'item' : 'itens'} na compra` : 'Nada na compra ainda')
+      : `${c.tot} ${c.tot === 1 ? 'item' : 'itens'} na lista`;
   $('cVal').textContent = c.on ? (c.val ? 'No carrinho: ' + brl(c.val) : '') : (est.ultima ? 'Última: ' + brl(est.ultima.total) : '');
   const pOn = c.tot ? c.on / c.tot * 100 : 0, pNt = c.tot ? c.nt / c.tot * 100 : 0;
   $('cBar').style.width = pOn + '%'; $('cBarNt').style.width = pNt + '%';
@@ -130,8 +185,13 @@ export function renderLista() {
   if (c.nt) res.push(c.nt + ' não tinha');
   $('cRes').textContent = res.join(' · ');
   $('btnFin').disabled = !c.on;
-  const limpar = c.on > 0 || c.nt > 0;
-  $('btnLimpar').textContent = limpar ? 'Limpar' : 'Fechar lista'; $('btnLimpar').dataset.modo = limpar ? 'limpar' : 'fechar';
+  // Limpar só aparece quando há o que limpar; fechar a lista tem botão próprio, sempre à mão
+  // (menu ⋮ na pele Material 3, link no cartão na pele iOS, e o link no fim da lista nas duas).
+  const limpar = rap ? c.tot > 0 : (c.on > 0 || c.nt > 0);
+  $('btnLimpar').textContent = rap ? 'Esvaziar' : 'Limpar'; $('btnLimpar').hidden = !limpar;
+  // O link do cartão existe sempre na pele iOS; na Material 3, enquanto nada foi pego (abriu só para olhar: a saída
+  // tem de estar à vista sem abrir o menu nem rolar a lista inteira). Depois disso fica no menu ⋮ e no fim da lista.
+  $('btnFechar').classList.toggle('so-ios', c.on > 0);
 
   renderPend(est);
   $('dlMerc').innerHTML = (est.mercados || []).map(m => `<option value="${esc(m)}">`).join('');
@@ -140,6 +200,12 @@ export function renderLista() {
   if (!aberta && modo) setModo(false);   // a lista fechou (aqui ou no outro celular): solta a tela e sai do modo compra
   $('aberta').hidden = !aberta; $('fechada').hidden = aberta;
   if (!aberta) renderFechada(est);
+  else if ($('sNova').classList.contains('open')) fecharFolha();   // o outro celular abriu a lista enquanto eu escolhia
+  // Botão flutuante (pele Material 3): com a lista fechada vira "Nova lista"; estendido também com a lista vazia.
+  // Em tela baixa o botão largo tapava os cartões "Compra do mês"/"Compra rápida": lá fica só o "+".
+  $('vLista').classList.toggle('fab-ext', S.carregado && (aberta ? !h : innerHeight >= 760));
+  $('fabTxt').textContent = aberta ? 'Adicionar' : 'Nova lista';
+  $('fab').setAttribute('aria-label', aberta ? 'Adicionar item' : 'Nova lista');
   if (busca) renderBusca();
 }
 
@@ -165,11 +231,27 @@ function renderFechada(est) {
   $('fechada').innerHTML = `<div class="card done-card"><div class="ok">${ico('okGrande')}</div><h2>${u ? 'Compra finalizada' : 'Lista fechada'}</h2>`
     + (u ? `<span class="tot num">${esc(brl(u.total))}</span><p>${esc(dataLonga(u.data))}${u.mercado ? ' · ' + esc(u.mercado) : ''}<br>${esc(u.itens)} ${Number(u.itens) === 1 ? 'item' : 'itens'} · ${u.origem === 'cupom' ? 'valores do cupom fiscal' : 'lançada no app'}</p>` : '')
     + `<button type="button" class="linkbtn" id="fVerHist">Ver no histórico</button></div>`
-    + `<button type="button" class="abrir" id="fAbrir"><span class="ic2">${ico('lista')}</span><span><b>Abrir nova lista</b><small>Começa com os ${n} itens que vocês costumam comprar</small></span>${ico('chev')}</button>`
+    + cartoesNova(est)
     + (u && u.origem !== 'cupom' ? `<button type="button" class="abrir" id="fCupom"><span class="ic2">${ico('qr')}</span><span><b>Importar o cupom</b><small>Troca os valores lançados pelos exatos e atualiza a lista</small></span></button>` : '');
-  $('fAbrir').onclick = abrirListaJa;
   $('fVerHist').onclick = () => document.querySelector('[data-tab=vHist]').click();
   if ($('fCupom')) $('fCupom').onclick = () => abrirCupom();
+}
+
+// As duas formas de começar uma lista (tela da lista fechada e folha do botão "+").
+function cartoesNova(est) {
+  const n = est.itens.filter(i => i.padrao > 0).length;
+  return `<button type="button" class="abrir prim" data-nova="mes"><span class="ic2">${ico('mes')}</span><span><b>Compra do mês</b><small>Começa com os ${n} itens que vocês costumam comprar</small></span>${ico('chev')}</button>`
+    + (servidorNovo() ? `<button type="button" class="abrir" data-nova="rapida"><span class="ic2">${ico('raio')}</span><span><b>Compra rápida</b><small>Começa vazia: ponha só o que está faltando</small></span>${ico('chev')}</button>` : '');
+}
+function escolherNova(e) {
+  const b = e.target.closest('[data-nova]'); if (!b) return;
+  if ($('sNova').classList.contains('open')) fecharFolha();
+  if (b.dataset.nova === 'rapida') abrirRapida(); else abrirMes();
+}
+function abrirNova() {
+  if (!servidorNovo()) { abrirMes(); return; }
+  $('nBody').innerHTML = cartoesNova(E());
+  abrirFolha('sNova');
 }
 
 /* ---------- ações ---------- */
@@ -181,23 +263,47 @@ function marcar(it) {
   if (outro) toast(`${it.nome} voltou para a lista (${outro} tinha pegado).`, 'Desfazer', () => enviar({ t: 'marcar', item: it.id, valor: true }));
 }
 
+// Some da tela na hora, mas só vai para o servidor depois de 6 s (ou ao sair do app), para dar tempo de desfazer:
+// enquanto isso nada mudou de verdade, então o Desfazer devolve o item exatamente como estava.
+function adiar(id, op, msg) {
+  apagando[id] = { op, t: setTimeout(() => { delete apagando[id]; enviar(op); }, 6000) };
+  renderLista();
+  toast(msg, 'Desfazer', () => { const a = apagando[id]; if (!a) return; clearTimeout(a.t); delete apagando[id]; renderLista(); });
+}
 export function apagar(id) {
   const it = acha(id); if (!it || apagando[id]) return;
   vibrar(12);
-  // Só vai para o servidor depois de 6 s (ou ao sair do app), para dar tempo de desfazer.
-  apagando[id] = setTimeout(() => { delete apagando[id]; enviar({ t: 'remover', item: id }); }, 6000);
-  renderLista();
-  toast(`${it.nome} saiu da lista.`, 'Desfazer', () => { clearTimeout(apagando[id]); delete apagando[id]; renderLista(); });
+  adiar(id, { t: 'remover', item: id }, `${it.nome} saiu da lista.`);
 }
 function apagaJa() {
-  Object.keys(apagando).forEach(id => { clearTimeout(apagando[id]); delete apagando[id]; enviar({ t: 'remover', item: id }); });
+  Object.keys(apagando).forEach(id => { const a = apagando[id]; clearTimeout(a.t); delete apagando[id]; enviar(a.op); });
+}
+
+// Compra rápida: tirar um item que já foi pego (por mim ou pelo outro) espera o tempo do Desfazer antes de ir para o
+// servidor. Tirar desmarca, e nenhuma op devolveria o "pego por Fulano" de outra pessoa.
+function tirarPego(it) {
+  if (!rapida() || !it.pego || it.qtd <= 0 || apagando[it.id]) return false;
+  vibrar(8);
+  adiar(it.id, { t: 'ajustar', item: it.id, qtd: 0 }, `${it.nome} saiu desta compra.`);
+  return true;
 }
 
 function pular(id) {
   const it = acha(id); if (!it) return;
-  const antes = it.qtd, novo = antes > 0 ? 0 : (it.padrao > 0 ? it.padrao : 1);
+  if (tirarPego(it)) return;
+  const antes = it.qtd, novo = antes > 0 ? 0 : (it.padrao > 0 ? it.padrao : 1), meu = it.pego && it.por === eu();
   enviar({ t: 'ajustar', item: id, qtd: novo });
-  toast(novo ? `${it.nome} volta para esta compra.` : `${it.nome} fica de fora desta vez.`, 'Desfazer', () => enviar({ t: 'ajustar', item: id, qtd: antes }));
+  toast(novo ? `${it.nome} volta para esta compra.` : rapida() ? `${it.nome} saiu desta compra.` : `${it.nome} fica de fora desta vez.`, 'Desfazer', () => {
+    enviar({ t: 'ajustar', item: id, qtd: antes });
+    if (meu) enviar({ t: 'marcar', item: id, valor: true });   // tirar da compra desmarca; o desfazer devolve o que eu tinha pegado
+  });
+}
+
+// Toque numa sugestão da compra rápida: o item entra com a quantidade de costume (ou 1).
+function porNaCompra(id) {
+  const it = acha(id); if (!it || it.qtd > 0) return;
+  enviar({ t: 'ajustar', item: id, qtd: it.padrao > 0 ? it.padrao : 1 });
+  vibrar(8); flash.add(id); renderLista();
 }
 
 function naoTinha(id) {
@@ -215,23 +321,68 @@ function ajusteRapido(id, d) {
   const it = acha(id); if (!it) return;
   const q = Math.max(0, Math.round((it.qtd + d * passo(it.un)) * 1000) / 1000);
   if (q === it.qtd) return;
+  if (q <= 0 && tirarPego(it)) { ajustando = null; return; }
+  const meu = it.pego && it.por === eu();
   enviar({ t: 'ajustar', item: id, qtd: q });
   vibrar(6);
-  if (q <= 0) { ajustando = null; toast(`${it.nome} fica de fora desta vez.`, 'Desfazer', () => enviar({ t: 'ajustar', item: id, qtd: it.qtd })); }
+  if (q <= 0) {
+    ajustando = null;
+    toast(rapida() ? `${it.nome} saiu desta compra.` : `${it.nome} fica de fora desta vez.`, 'Desfazer', () => {
+      enviar({ t: 'ajustar', item: id, qtd: it.qtd });
+      if (meu) enviar({ t: 'marcar', item: id, valor: true });   // zerar desmarca; o desfazer devolve o que eu tinha pegado
+    });
+  }
 }
 function armaAjuste(id) {
   ajustando = id; clearTimeout(tAjuste);
   if (id) tAjuste = setTimeout(() => { ajustando = null; renderLista(); }, 4000);
 }
 
-function fecharListaJa() { enviar({ t: 'fecharLista' }); setModo(false); scrollTo(0, 0); toast('Lista fechada.', 'Desfazer', abrirListaJa); }
-// Fechar reinicia a lista: se há quantidade ajustada ou observação, o Desfazer não as devolve. Então pergunta antes.
-function fecharComCuidado() {
-  if (itensVisiveis().some(i => i.qtd !== i.padrao || i.obs)) {
-    pedir('Fechar a lista?', 'As quantidades ajustadas e as observações desta compra voltam ao de costume.', 'Fechar', fecharListaJa, true);
-  } else fecharListaJa();
+// Fecha a lista sem salvar. O Desfazer devolve a compra como estava (itens pegos e por quem, quantidades, observações,
+// "não tinha" e se era compra rápida): manda a op 'restaurar' com o retrato tirado antes de fechar e com o id da op
+// 'fecharLista' (campo 'de'). No servidor vale o retrato que ele mesmo tirou naquele fechar, que inclui o que o outro
+// celular fez enquanto este estava sem internet; o retrato daqui serve para a tela e de reserva. Funciona sem internet
+// (as duas ops ficam na fila) e não passa por cima se o outro celular já tiver aberto, fechado ou finalizado a lista.
+function fecharJa() {
+  apagaJa();   // o que estava esperando o tempo de desfazer (apagar, tirar da compra) vai antes, para o retrato sair certo
+  const foto = retratoDaCompra(E()), eraModo = modo, novo = servidorNovo();
+  if (busca) limpaBusca(false);
+  const fechou = enviar({ t: 'fecharLista' }); setModo(false); scrollTo(0, 0);
+  toast('Lista fechada.', 'Desfazer', () => {
+    if (!novo) { abrirMes(); return; }          // servidor ainda antigo: só sabe reabrir a lista do mês
+    enviar({ t: 'restaurar', de: fechou.id, modo: foto.modo, itens: foto.itens });
+    if (eraModo) { setModo(true); renderLista(); }
+    toast('Lista reaberta como estava.');
+  });
 }
-function abrirListaJa() { enviar({ t: 'abrirLista' }); toast('Lista aberta.', 'Desfazer', fecharListaJa); }
+function fechar() {
+  const rap = rapida(), its = itensVisiveis().filter(i => i.qtd > 0), n = its.filter(i => i.pego).length;
+  if (n) {
+    pedir('Fechar sem salvar?', n === 1 ? 'O item marcado é desmarcado e nada vai para o histórico.' : `Os ${n} itens marcados são desmarcados e nada vai para o histórico.`, 'Fechar', fecharJa, true);
+  } else if (rap ? its.length : E().itens.some(i => i.qtd !== i.padrao || i.obs || i.falta)) {
+    pedir('Fechar sem salvar?', rap ? 'Os itens desta compra rápida saem da lista e nada vai para o histórico.' : 'As quantidades ajustadas e as observações desta compra voltam ao de costume.', 'Fechar', fecharJa, true);
+  } else fecharJa();
+}
+function abrirMes() { enviar({ t: 'abrirLista' }); toast('Compra do mês aberta.', 'Desfazer', fecharJa); }
+function abrirRapida() {
+  enviar({ t: 'abrirLista', modo: 'rapida' });
+  scrollTo(0, 0);
+  toast('Compra rápida aberta.', 'Desfazer', fecharJa);
+  // A busca é o caminho principal: já fica com o cursor. Sem rolar a tela: o selo "Compra rápida" do cartão tem de
+  // continuar à vista (na pele iOS a busca fica abaixo do cartão).
+  semRolar = true;
+  try { $('q').focus({ preventScroll: true }); } finally { semRolar = false; }
+}
+// Compra rápida → compra do mês, sem perder o que já está na compra (op 'abrirLista' com manter).
+function trazerMes() {
+  const n = E().itens.filter(i => i.qtd <= 0 && i.padrao > 0).length;
+  pedir('Trazer a lista do mês?', `Entram os ${n} itens de costume que ainda não estão nesta compra. O que já está aqui, pego ou não, continua como está.`, 'Trazer',
+    () => { enviar({ t: 'abrirLista', manter: true }); toast('A lista do mês entrou nesta compra.'); });
+}
+function limparTudo() {
+  if (rapida()) pedir('Esvaziar a compra?', 'Tira todos os itens desta compra rápida. Nada vai para o histórico.', 'Esvaziar', () => enviar({ t: 'limpar' }), true);
+  else pedir('Limpar marcações?', 'Desmarca tudo e volta cada item para a quantidade de costume. Nada vai para o histórico.', 'Limpar', () => enviar({ t: 'limpar' }), true);
+}
 
 /* ---------- deslizar e segurar ---------- */
 function poeX(w, x) {
@@ -252,7 +403,7 @@ function soltar(e) {
   const W = s.w.offsetWidth, x = s.x, id = s.w.dataset.id;
   const fim = () => { if (sujo) renderLista(); };
   if (e.type === 'pointercancel') { s.w.classList.remove('open'); poeX(s.w, 0); fim(); return; }
-  if (x < -W * .5) { poeX(s.w, -W); setTimeout(() => apagar(id), 180); return; }
+  if (x < -W * .5) { poeX(s.w, -W); setTimeout(() => (rapida() ? pular(id) : apagar(id)), 180); return; }
   if (x < -50) { s.w.classList.add('open'); poeX(s.w, -LARG); return; }
   const botoes = s.w.querySelectorAll('.act.esq button');
   if (x > W * .6 && botoes.length) {
@@ -268,6 +419,10 @@ function ligaLista() {
   list.addEventListener('click', e => {
     if (ignoraClique) return;
     const t = e.target;
+    const sg = t.closest('[data-sug]');
+    if (sg) { porNaCompra(sg.dataset.sug); return; }
+    const fm = t.closest('[data-fim]');
+    if (fm) { if (fm.dataset.fim === 'mes') trazerMes(); else fechar(); return; }
     const a = t.closest('.act [data-a]');
     if (a) {
       const id = a.closest('.sw').dataset.id; fecharSw();
@@ -374,18 +529,19 @@ function renderBusca() {
   $('qLimpa').hidden = !busca;
   $('corpo').hidden = !!busca; sug.hidden = !busca;
   if (!busca) { sug.innerHTML = ''; return; }
-  const p = parseEntrada(busca), est = E(), r = achados(p);
+  const p = parseEntrada(busca), est = E(), r = achados(p), rap = rapida();
   let h = '';
   if (p.nome && !r.exato) {
     const sec = adivinha(p.nome, est.itens, est.pistas) || 'Outros';
-    h += `<button type="button" class="srow novo" data-novo="1"><span class="mais-ic" aria-hidden="true">+</span><span class="txt"><span class="nm">Adicionar “${esc(p.nome)}”</span><small>${p.qtd ? esc(qtxt(p.qtd, p.un || 'un')) + ' · ' : ''}${esc(sec)}</small></span></button>`;
+    h += `<button type="button" class="srow novo" data-novo="1"><span class="mais-ic" aria-hidden="true">+</span><span class="txt"><span class="nm">Adicionar “${esc(p.nome)}”</span><small>${p.qtd ? esc(qtxt(p.qtd, p.un || 'un')) + ' · ' : ''}${esc(sec)}${rap ? ' · só nesta compra' : ''}</small></span></button>`;
   }
   r.lista.forEach(i => {
     let st, ja = false;
-    if (i.qtd <= 0) st = 'fora desta compra · toque para trazer de volta';
+    if (i.qtd <= 0) st = rap ? 'toque para pôr na compra' : 'fora desta compra · toque para trazer de volta';
     else if (i.pego) { st = i.por && i.por !== eu() ? `já pego por ${i.por}` : 'você já pegou'; ja = true; }
     else if (i.falta) st = 'não tinha no mercado';
     else st = 'na lista, falta pegar';
+    if (outraUnidade(p, i)) st += ` · ${contaEm(i)}, não em ${p.un}`;
     h += `<button type="button" class="srow" data-item="${esc(i.id)}">${ic(i.secao)}<span class="txt"><span class="nm">${esc(i.nome)}</span><small class="${ja ? 'ja' : ''}">${esc(i.secao)} · ${esc(st)}</small></span><span class="lado num">${i.qtd > 0 ? esc(qtxt(i.qtd, i.un)) : ''}</span></button>`;
   });
   sug.innerHTML = h ? `<div class="group">${h}</div>` : '<p class="empty">Escreva o nome do item.</p>';
@@ -398,7 +554,7 @@ function limpaBusca(foco) {
 
 function mostrarNaLista(id) {
   const it = acha(id);
-  if (it) colapso[it.secao] = false;
+  if (it) colapso[it.qtd <= 0 && it.padrao <= 0 ? AVULSOS : it.secao] = false;
   if (filtro && it && (it.pego || it.falta || it.qtd <= 0)) setFiltro(false);
   flash.add(id); renderLista();
   requestAnimationFrame(() => {
@@ -417,13 +573,26 @@ function qtdNaUnidade(p, un) {
   return f ? Math.round(p.qtd * f * 1000) / 1000 : null;
 }
 
+// "2 kg cebola" com a Cebola contada em unidades: a quantidade digitada não serve. Em vez de sumir calada, o app diz.
+const outraUnidade = (p, it) => !!(p.qtd && p.un && p.un !== it.un && qtdNaUnidade(p, it.un) == null);
+const NOME_UN = { un: 'unidades', kg: 'kg', g: 'gramas', L: 'litros', ml: 'ml', pct: 'pacotes', cx: 'caixas', dz: 'dúzias' };
+const qUn = (q, un) => qtxt(q, un) + (un === 'un' ? ' un' : '');
+const contaEm = it => `aqui esse item é contado em ${NOME_UN[it.un] || it.un}`;
+
 function escolher(it, p) {
-  const qd = qtdNaUnidade(p, it.un);
+  const qd = qtdNaUnidade(p, it.un), outra = outraUnidade(p, it);
   if (it.qtd <= 0) {
     const q = qd || (it.padrao > 0 ? it.padrao : 1);
     enviar({ t: 'ajustar', item: it.id, qtd: q });
-    toast(`${it.nome} voltou para esta compra.`);
+    flash.add(it.id);
+    if (outra) toast(`${it.nome} entrou com ${qUn(q, it.un)}: ${contaEm(it)}, não em ${p.un}. Toque na quantidade para mudar.`, null, null, { ms: 6000 });
+    else toast(rapida() ? `${it.nome} entrou na compra.` : `${it.nome} voltou para esta compra.`);
     limpaBusca(true); return;
+  }
+  if (outra) {
+    limpaBusca(false); mostrarNaLista(it.id);
+    toast(`${it.nome} continua com ${qUn(it.qtd, it.un)}: ${contaEm(it)}, não em ${p.un}. Toque na quantidade para mudar.`, null, null, { ms: 6000 });
+    return;
   }
   if (qd && qd !== it.qtd) {
     enviar({ t: 'ajustar', item: it.id, qtd: qd });
@@ -437,12 +606,14 @@ function criar(p) {
   if (!p.nome) return;
   const est = E(), id = uid8();
   const secao = adivinha(p.nome, est.itens, est.pistas) || 'Outros';
-  const qtd = p.qtd || 1;
-  enviar({ t: 'salvarItem', item: id, d: { nome: p.nome, secao, padrao: qtd, un: p.un || 'un', qtd, preco: null, obs: '' } });
+  const qtd = p.qtd || 1, rap = rapida();
+  // Item criado numa compra rápida entra com quantidade de costume 0: não passa a vir na compra do mês
+  // (continua na busca e nas sugestões; dá para mudar em Editar).
+  enviar({ t: 'salvarItem', item: id, d: { nome: p.nome, secao, padrao: rap ? 0 : qtd, un: p.un || 'un', qtd, preco: null, obs: '' } });
   vibrar(10);
   flash.add(id);
   limpaBusca(true);
-  toast(`${p.nome} entrou em ${secao}.`, 'Editar', () => { const it = acha(id); if (it) abrirItem(it); });
+  toast(rap ? `${p.nome} entrou só nesta compra, não na lista do mês.` : `${p.nome} entrou em ${secao}.`, 'Editar', () => { const it = acha(id); if (it) abrirItem(it); });
 }
 
 function confirmaBusca() {
@@ -455,6 +626,7 @@ function ligaBusca() {
   const q = $('q');
   q.addEventListener('input', () => { busca = q.value; renderBusca(); });
   q.addEventListener('focus', () => {
+    if (semRolar) return;
     const nav = document.querySelector('#vLista [data-nav]');
     const y = $('busca').getBoundingClientRect().top + scrollY - (nav ? nav.offsetHeight : 46);
     if (scrollY < y) scrollTo(0, y);
@@ -492,7 +664,7 @@ function ligaBusca() {
 }
 
 export function focarBusca() {
-  if (E().aberta === false) { toast('A lista está fechada.', 'Abrir', abrirListaJa); return; }
+  if (E().aberta === false) { abrirNova(); return; }
   $('q').focus();
 }
 
@@ -553,6 +725,7 @@ function abrirFinalizar() {
     const total = parseN($('fTot').value);
     const info = { mercado: $('fMerc').value.trim(), data: $('fData').value || hojeISO(), total: total == null ? '' : total };
     fecharFolha();
+    apagaJa();   // item apagado ou tirado da compra há menos de 6 s não entra na compra finalizada
     enviar({ t: 'finalizar', compra: uid8(), info });
     setModo(false); invalidarHistorico(); scrollTo(0, 0);
     toast(status() === 'offline' ? 'Compra guardada. Vai para o histórico quando a internet voltar.' : 'Compra salva no histórico. Lista pronta para a próxima.');
@@ -561,13 +734,15 @@ function abrirFinalizar() {
 }
 
 /* ---------- atividade ---------- */
-const VERBO = { pegou: 'pegou', soltou: 'devolveu', faltou: 'não achou', adicionou: 'adicionou', removeu: 'apagou', finalizou: 'finalizou a compra', abriu: 'abriu a lista', fechou: 'fechou a lista' };
+const VERBO = { pegou: 'pegou', soltou: 'devolveu', faltou: 'não achou', adicionou: 'adicionou', removeu: 'apagou', finalizou: 'finalizou a compra', abriu: 'abriu a lista', fechou: 'fechou a lista', reabriu: 'reabriu a lista como estava' };
+// 'abriu' com nome = jeito de abrir (o app antigo em cache mostra "abriu a lista compra rápida", que ainda se entende).
+const ABRIU = { 'compra rápida': 'abriu uma compra rápida', 'lista do mês': 'trouxe a lista do mês' };
 function renderAtividade() {
   const a = E().atividade || [], agora = agoraServidor(), meu = eu();
   $('aBody').innerHTML = a.length
     ? `<div class="group">${a.map(x => {
-      const q = String(x.q || ''), sou = q === meu;
-      return `<div class="arow"><span class="av ${sou ? 'eu' : ''}" aria-hidden="true">${esc((q || '?').charAt(0).toUpperCase())}</span><span class="txt">${esc(sou ? 'Você' : (q || 'Alguém'))} ${esc(VERBO[x.t] || x.t)}${x.n ? ' <b>' + esc(x.n) + '</b>' : ''}<small>${esc(haQuanto(x.em, agora))}</small></span></div>`;
+      const q = String(x.q || ''), sou = q === meu, abriu = x.t === 'abriu' && ABRIU[x.n];
+      return `<div class="arow"><span class="av ${sou ? 'eu' : ''}" aria-hidden="true">${esc((q || '?').charAt(0).toUpperCase())}</span><span class="txt">${esc(sou ? 'Você' : (q || 'Alguém'))} ${esc(abriu || VERBO[x.t] || x.t)}${x.n && !abriu ? ' <b>' + esc(x.n) + '</b>' : ''}<small>${esc(haQuanto(x.em, agora))}</small></span></div>`;
     }).join('')}</div><p class="note">Mostra as últimas 30 ações de vocês dois.</p>`
     : '<p class="empty">Nada por aqui ainda.<br>Quando um de vocês pegar, adicionar ou apagar um item, aparece nesta lista.</p>';
 }
@@ -589,21 +764,24 @@ async function enviarLista() {
 }
 
 /* ---------- menu "mais opções" da barra do topo (pele Material 3) ---------- */
-// Enviar lista e Limpar / Fechar lista saem do corpo da tela nessa pele; os botões originais continuam no HTML
-// (a pele iOS os mostra) e o menu só os aciona.
+// Enviar lista, Limpar e Fechar lista saem do corpo da tela nessa pele. "Fechar lista sem salvar" está sempre lá;
+// "Limpar marcações" só quando há o que limpar; "Trazer a lista do mês" só na compra rápida.
 function ligaMenu() {
-  const menu = $('menuTopo'), bm = $('btnMais'), itens = () => Array.from(menu.querySelectorAll('button'));
+  const menu = $('menuTopo'), bm = $('btnMais'), itens = () => Array.from(menu.querySelectorAll('button:not([hidden])'));
   const fecha = foco => { if (menu.hidden) return; menu.hidden = true; bm.setAttribute('aria-expanded', 'false'); if (foco) bm.focus(); };
   bm.onclick = e => {
     if (!menu.hidden) { fecha(); return; }
-    const fechar = $('btnLimpar').dataset.modo === 'fechar';
-    $('mLimpar').dataset.modo = fechar ? 'fechar' : 'limpar';
-    $('mLimpar').querySelector('span').textContent = fechar ? 'Fechar lista' : 'Limpar marcações';
+    const rap = rapida();
+    $('mMes').hidden = !rap;
+    $('mLimpar').hidden = $('btnLimpar').hidden;
+    $('mLimpar').querySelector('span').textContent = rap ? 'Esvaziar a compra' : 'Limpar marcações';
     menu.hidden = false; bm.setAttribute('aria-expanded', 'true');
     if (!e.detail) itens()[0].focus();   // aberto pelo teclado: o foco entra no menu
   };
   $('mShare').onclick = () => { fecha(); enviarLista(); };
-  $('mLimpar').onclick = () => { fecha(); $('btnLimpar').click(); };
+  $('mMes').onclick = () => { fecha(); trazerMes(); };
+  $('mLimpar').onclick = () => { fecha(); limparTudo(); };
+  $('mFechar').onclick = () => { fecha(); fechar(); };
   menu.addEventListener('keydown', e => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
@@ -650,7 +828,9 @@ export function iniciarLista() {
   $('btnModo').onclick = () => setModo(!modo, true);
   $('btnShare').onclick = enviarLista;
   $('btnAtiv').onclick = $('btnAtivTop').onclick = () => { renderAtividade(); abrirFolha('sAtiv'); };
-  $('fab').onclick = () => { scrollTo(0, 0); focarBusca(); };
+  $('fab').onclick = () => { if (E().aberta !== false) scrollTo(0, 0); focarBusca(); };
+  $('fechada').addEventListener('click', escolherNova);
+  $('nBody').addEventListener('click', escolherNova);
   ligaMenu();
   // Pele Material 3: a onda do progresso é um traço SVG dentro da barra (o CSS decide quando ela aparece).
   let onda = 'M2 5Q12 11 22 5'; for (let x = 42; x <= 1202; x += 20) onda += 'T' + x + ' 5';
@@ -659,8 +839,8 @@ export function iniciarLista() {
   addEventListener('mercado:pele', () => { renderLista(); if ($('sAtiv').classList.contains('open')) renderAtividade(); });
   $('btnCupom').onclick = () => abrirCupom();
   $('btnFin').onclick = abrirFinalizar;
-  $('btnLimpar').onclick = () => $('btnLimpar').dataset.modo === 'fechar' ? fecharComCuidado()
-    : pedir('Limpar marcações?', 'Desmarca tudo e volta cada item para a quantidade de costume. Nada vai para o histórico.', 'Limpar', () => enviar({ t: 'limpar' }), true);
+  $('btnLimpar').onclick = limparTudo;
+  $('btnFechar').onclick = fechar;
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { pedirTela(); renderLista(); } });
 
   setFiltro(filtro);

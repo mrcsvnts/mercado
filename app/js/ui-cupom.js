@@ -326,6 +326,18 @@ function etiqueta(li) {
   t.textContent = v === '__novo' ? 'novo' : v === '__so' ? 'só histórico' : 'na lista';
 }
 
+// Cupom de uma compra rápida (a que ele substitui, ou a que está aberta quando não substitui nenhuma): o servidor
+// atualiza só os preços e não mexe na quantidade de costume da lista do mês. A caixa fica desligada para dizer isso.
+function ajustaPadrao() {
+  const cp = $('cPadrao'); if (!cp || !nota) return;
+  const cs = $('cSubst'), est = S.estado;
+  const rap = cs && cs.checked ? !!(nota.substituir && nota.substituir.rapida) : (est.aberta !== false && est.modo === 'rapida');
+  if (rap) { if (!cp.disabled) cp.dataset.era = cp.checked ? '1' : ''; cp.checked = false; cp.disabled = true; }
+  else if (cp.disabled) { cp.disabled = false; cp.checked = cp.dataset.era !== ''; }
+  $('cPadraoNota').textContent = rap ? 'Compra rápida: só os preços são atualizados. A lista do mês continua como está.'
+    : 'Os preços sempre são atualizados. Desmarque se foi uma compra fora do comum.';
+}
+
 function revisar() {
   pararCamera();
   const est = S.estado, ids = new Set(est.itens.map(i => i.id));
@@ -336,7 +348,7 @@ function revisar() {
   if (nota.jaImportado) h += '<div class="warn red">Esse cupom já está no histórico.</div>';
   h += '<div class="form mt">';
   if (nota.substituir) h += `<label class="check"><input type="checkbox" id="cSubst" checked><span>Substituir a compra de ${esc(dataLonga(nota.data))} lançada pelo app (${esc(brl(nota.substituir.total))}) pelos valores do cupom</span></label>`;
-  h += `<label class="check" style="${nota.substituir ? 'border-top:.5px solid var(--sep)' : ''}"><input type="checkbox" id="cPadrao" checked><span>Atualizar a lista com as quantidades do cupom<small style="display:block;color:var(--sec);font-size:13px;margin-top:2px">Os preços sempre são atualizados. Desmarque se foi uma compra fora do comum.</small></span></label></div>`;
+  h += `<label class="check" style="${nota.substituir ? 'border-top:.5px solid var(--sep)' : ''}"><input type="checkbox" id="cPadrao" checked><span>Atualizar a lista com as quantidades do cupom<small id="cPadraoNota" style="display:block;color:var(--sec);font-size:13px;margin-top:2px"></small></span></label></div>`;
   h += `<p class="note">${casados} de ${linhas.length} produtos já batem com a lista. Nos outros, escolha o item certo, ponha como item novo ou deixe só no histórico.</p><div class="lbl">Produtos</div><div class="group">`;
   linhas.forEach((l, ix) => {
     h += `<div class="linha" data-ix="${ix}"><div class="hd"><span class="cup">${esc(l.nomeCupom)}</span><span class="v num">${esc(n2(l.qtd))} × ${esc(brl(l.unit))}</span></div><span class="tag" data-tag></span>
@@ -347,6 +359,8 @@ function revisar() {
   $('cBody').innerHTML = h;
   $('cOk').hidden = !!nota.jaImportado;
   $('cBody').querySelectorAll('.linha').forEach(etiqueta);
+  ajustaPadrao();
+  if ($('cSubst')) $('cSubst').onchange = ajustaPadrao;
   $('cSalvar').onclick = salvarCupom;
   const c = $('cBody').closest('.content'); if (c) c.scrollTop = 0;
 }

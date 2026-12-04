@@ -14,6 +14,18 @@ const SECOES_PADRAO = ['Mercearia', 'Molhos e enlatados', 'Doces e sobremesas', 
   'Laticínios e frios', 'Carnes, aves e peixes', 'Verduras e legumes', 'Frutas', 'Congelados',
   'Higiene pessoal', 'Limpeza', 'Bebidas', 'Outros'];
 
+// Retrato da compra em andamento, para a op 'restaurar' (o "Desfazer" de fechar a lista).
+// Leva só os itens que estão diferentes do ponto de partida do modo: quantidade de costume (ou 0 na compra rápida),
+// nada pego, sem observação e sem "não tinha".
+export function retratoDaCompra(est) {
+  const rap = est.modo === 'rapida';
+  return {
+    modo: rap ? 'rapida' : 'completa',
+    itens: (est.itens || []).filter(i => i.qtd !== (rap ? 0 : i.padrao) || i.pego || i.obs || i.falta)
+      .map(i => ({ id: i.id, qtd: i.qtd, pego: !!i.pego, por: i.por || '', quando: i.quando || null, obs: i.obs || '', falta: !!i.falta })),
+  };
+}
+
 export function aplicarOp(est, op, quem) {
   if (!est || !op || !op.t) return est;
   const s = { ...est };
@@ -28,6 +40,8 @@ export function aplicarOp(est, op, quem) {
   };
   const ativ = (t, n) => { s.atividade = [{ q: quem || '', t, n: String(n || '').slice(0, 40), em: op.em || Date.now() }].concat(est.atividade || []).slice(0, 30); };
   const reiniciar = () => { s.itens = s.itens.map(i => ({ ...i, qtd: i.padrao, pego: false, por: '', quando: null, obs: '', falta: false })); };
+  // Compra rápida: tudo com quantidade 0 até a pessoa pôr o item na compra (zeraQtdMem_ no servidor).
+  const zerar = () => { s.itens = s.itens.map(i => ({ ...i, qtd: 0 })); };
 
   switch (op.t) {
     case 'marcar': {
@@ -38,6 +52,8 @@ export function aplicarOp(est, op, quem) {
       if (valor && atual.pego && atual.por !== (quem || '')) break;
       // Como no servidor: marcar o que eu já peguei, ou soltar o que não está pego, não muda nada.
       if (valor ? (atual.pego && atual.por === (quem || '')) : !atual.pego) break;
+      // Fora da compra (quantidade 0): não marca (o servidor manda o aviso).
+      if (valor && atual.qtd <= 0) break;
       const it = pega(op.item);
       it.pego = valor; it.por = valor ? (quem || '') : ''; it.quando = op.em || Date.now();
       if (valor) it.falta = false;
@@ -89,11 +105,55 @@ export function aplicarOp(est, op, quem) {
       ativ('removeu', it.nome);
       break;
     }
-    case 'abrirLista': reiniciar(); s.aberta = true; ativ('abriu'); break;
-    case 'fecharLista': reiniciar(); s.aberta = false; ativ('fechou'); break;
-    case 'limpar': reiniciar(); break;
+    // abrirLista: modo:'rapida' abre a compra rápida (vazia); manter:true traz a lista do mês para a compra rápida aberta,
+    // sem mexer no que já está nela (sem compra rápida aberta, não faz nada).
+    case 'abrirLista': {
+      const rap = op.modo === 'rapida';
+      if (!rap && op.manter) {
+        if (est.aberta === false || est.modo !== 'rapida') break;
+        s.itens = s.itens.map(i => (i.qtd > 0 ? i : { ...i, qtd: i.padrao, pego: false, por: '', quando: null, obs: '', falta: false }));
+        ativ('abriu', 'lista do mês');
+      } else {
+        reiniciar();
+        if (rap) zerar();
+        ativ('abriu', rap ? 'compra rápida' : '');
+      }
+      s.aberta = true; s.modo = rap ? 'rapida' : 'completa';
+      break;
+    }
+    case 'fecharLista':
+      // Fechar o que já estava fechado: o 'restaurar' que aponta para esta op (campo 'de') não faz nada. No servidor
+      // isso fica no cache; aqui, num campo que só existe na visão do aparelho.
+      if (est.aberta === false && op.id) s.fechosVazios = (est.fechosVazios || []).concat([op.id]).slice(-20);
+      reiniciar(); s.aberta = false; s.modo = 'completa'; ativ('fechou'); break;
+    case 'limpar': reiniciar(); if (est.modo === 'rapida') zerar(); break;
+    // restaurar: o "Desfazer" de fechar a lista. Só vale com a lista fechada; devolve a compra como estava.
+    // 'de' = id da op fecharLista que está sendo desfeita. No servidor vale o retrato que ELE tirou naquele fechar
+    // (inclui o que o outro celular fez no meio-tempo); aqui, o retrato do aparelho, até a resposta chegar.
+    case 'restaurar': {
+      if (est.aberta !== false) break;
+      if (op.de && (est.fechosVazios || []).indexOf(op.de) >= 0) break;
+      const rap = op.modo === 'rapida';
+      reiniciar();
+      if (rap) zerar();
+      (Array.isArray(op.itens) ? op.itens : []).slice(0, 500).forEach(d => {
+        if (!d || typeof d !== 'object') return;
+        const it = pega(String(d.id == null ? '' : d.id)); if (!it) return;
+        const q = d.qtd == null || d.qtd === '' ? (rap ? 0 : it.padrao) : Math.max(0, num(d.qtd));
+        const pego = d.pego === true && q > 0;
+        const ms = Number(d.quando);
+        it.qtd = q; it.pego = pego;
+        it.por = pego ? String(d.por == null ? '' : d.por).replace(/\s+/g, ' ').trim().slice(0, 20).trim() : '';
+        it.quando = ms > 0 ? ms : null;
+        it.obs = texto(d.obs, 80);
+        it.falta = d.falta === true && !pego;
+      });
+      s.aberta = true; s.modo = rap ? 'rapida' : 'completa';
+      ativ('reabriu');
+      break;
+    }
     case 'finalizar': {
-      const pegos = s.itens.filter(i => i.pego && !i.falta);
+      const pegos = s.itens.filter(i => i.pego && !i.falta && i.qtd > 0);
       if (!pegos.length) break;
       const info = op.info || {};
       const soma = pegos.reduce((t, i) => t + (i.preco ? r2(num(i.qtd) * i.preco) : 0), 0);
@@ -101,7 +161,7 @@ export function aplicarOp(est, op, quem) {
       const mercado = String(info.mercado || '').trim().slice(0, 60);
       s.ultima = { data: /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje(), mercado, total: r2(total), itens: pegos.length, origem: 'app' };
       if (mercado && (s.mercados || []).indexOf(mercado) < 0) s.mercados = (s.mercados || []).concat([mercado]);
-      reiniciar(); s.aberta = false; ativ('finalizou', mercado);
+      reiniciar(); s.aberta = false; s.modo = 'completa'; ativ('finalizou', mercado);
       break;
     }
     case 'excluirCompra': break;   // só muda o histórico, que é lido do servidor

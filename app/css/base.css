@@ -26,6 +26,9 @@ body.sem-conexao .view:not(#vBoas),body.sem-conexao .tabs,body.sem-conexao .fab{
 .blk.fech .group{display:none}
 .falta .sw.on,.falta .sw.skip,.falta .sw.nt,.falta .blk.vazia{display:none}
 
+/* sugestões da compra rápida: no modo compra (dentro do mercado) saem da frente */
+body.modo .sugs{display:none}
+
 /* deslizar a linha: os botões ficam atrás dela */
 .sw{position:relative;overflow:hidden}
 .sw .row{position:relative;z-index:1;touch-action:pan-y;transition:transform .25s ease}

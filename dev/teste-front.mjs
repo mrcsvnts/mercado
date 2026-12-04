@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const { aplicarOp } = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'ops.js')).href);
+const { aplicarOp, retratoDaCompra } = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'ops.js')).href);
 
 const PORTA = 5198;
 const BASE = 'http://127.0.0.1:' + PORTA;
@@ -92,6 +92,7 @@ async function testes() {
     ok(JSON.stringify(a) === JSON.stringify(b), nome + ' — itens iguais', diferencas(a, b));
     const iguais = (x, y, o_que) => ok(JSON.stringify(x) === JSON.stringify(y), nome + ' — ' + o_que, '    cliente:  ' + JSON.stringify(x) + '\n    servidor: ' + JSON.stringify(y));
     iguais(local.aberta, resp.estado.aberta, 'lista aberta/fechada igual');
+    iguais(local.modo === 'rapida' ? 'rapida' : 'completa', resp.estado.modo, 'modo da lista igual');
     iguais(local.secoes, resp.estado.secoes, 'ordem das seções igual');
     iguais(pendCanon(local), pendCanon(resp.estado), 'cupons pendentes iguais');
     iguais(ativCanon(local), ativCanon(resp.estado), 'atividade igual');
@@ -195,6 +196,105 @@ async function testes() {
   await passo('excluir compra (o espelho não muda nada)', 'Ana', [op('excluirCompra', { compra: 'abcd1234' })], { ultima: false });
   await passo('operação desconhecida é ignorada', 'Ana', [op('inventada', { item: id('Arroz') })], { ultima: false });
 
+  console.log('\nCompra rápida');
+  const it = nome => local.itens.find(i => i.nome === nome);
+  await passo('fechar a lista do mês', 'Ana', [op('fecharLista')]);
+  await passo('abrir compra rápida', 'Ana', [op('abrirLista', { modo: 'rapida' })]);
+  ok(local.aberta === true && local.modo === 'rapida' && local.itens.every(i => i.qtd === 0 && !i.pego && !i.falta && i.obs === ''), 'compra rápida abre vazia: tudo com quantidade 0');
+  ok(local.atividade[0].t === 'abriu' && local.atividade[0].n === 'compra rápida', 'atividade: abriu uma compra rápida');
+  await passo('Ana põe Tomate e Cebola e pega o Tomate', 'Ana', [
+    op('ajustar', { item: id('Tomate'), qtd: 1 }), op('ajustar', { item: id('Cebola'), qtd: 2 }), op('marcar', { item: id('Tomate'), valor: true }),
+  ]);
+  await passo('Bia pega a Cebola, põe Arroz com observação e Café que não tinha', 'Bia', [
+    op('marcar', { item: id('Cebola'), valor: true }), op('ajustar', { item: id('Arroz'), qtd: 3, obs: 'integral' }),
+    op('ajustar', { item: id('Café'), qtd: 1 }), op('falta', { item: id('Café'), valor: true }),
+  ]);
+  const pilha = hex8();
+  await passo('item novo na compra rápida entra com quantidade de costume 0', 'Bia', [op('salvarItem', { item: pilha, d: { nome: 'Pilha', secao: 'Outros', padrao: 0, un: 'un', qtd: 2, preco: null, obs: '' } })]);
+  ok(it('Pilha').padrao === 0 && it('Pilha').qtd === 2, 'Pilha: de costume 0, nesta compra 2');
+
+  console.log('\nFechar e desfazer (restaurar)');
+  {
+    const antes = JSON.stringify(itensCanon(local));
+    const retrato = retratoDaCompra(local);
+    ok(retrato.modo === 'rapida' && retrato.itens.length === 5, 'o retrato leva só os 5 itens da compra', '    veio ' + JSON.stringify(retrato).slice(0, 300));
+    await passo('fechar com itens pegos por duas pessoas', 'Ana', [op('fecharLista')]);
+    ok(local.aberta === false && local.modo !== 'rapida' && local.itens.every(i => !i.pego), 'fechou e voltou ao modo normal');
+    const desfaz = op('restaurar', retrato);
+    await passo('desfazer: restaurar devolve a compra', 'Ana', [desfaz]);
+    ok(JSON.stringify(itensCanon(local)) === antes, 'itens, quem pegou, quantidades, observação e falta voltaram como estavam', diferencas(JSON.parse(antes), itensCanon(local)));
+    ok(local.aberta === true && local.modo === 'rapida', 'a lista reabriu como compra rápida');
+    ok(it('Tomate').por === 'Ana' && it('Cebola').por === 'Bia' && it('Arroz').obs === 'integral' && it('Café').falta === true && it('Pilha').qtd === 2, 'cada um continua dono do que pegou');
+    ok(local.atividade[0].t === 'reabriu', 'atividade: reabriu');
+    // A mesma op de novo (reenvio) e outra 'restaurar' com a lista já aberta: nada muda.
+    const rep = await api({ acao: 'sync', quem: 'Ana', v, ops: [desfaz] });
+    ok(rep.ok && (rep.feitos || []).includes(desfaz.id) && !rep.estado, 'restaurar reenviada (mesmo id) não é aplicada de novo');
+    await passo('outra restaurar com a lista aberta não mexe em nada', 'Bia', [op('restaurar', { modo: 'completa', itens: [] })]);
+    ok(JSON.stringify(itensCanon(local)) === antes && local.modo === 'rapida', 'a lista aberta fica como estava');
+    await passo('fechar e restaurar no mesmo lote (feito sem internet)', 'Bia', [op('fecharLista'), op('restaurar', retratoDaCompra(local))]);
+    ok(JSON.stringify(itensCanon(local)) === antes && local.modo === 'rapida' && local.aberta === true, 'o lote fecha e devolve tudo');
+    // Como o app manda: 'restaurar' aponta (campo 'de') para a op fecharLista que está desfazendo.
+    const f1 = op('fecharLista');
+    await passo('fechar e restaurar apontando para o fechar (campo "de")', 'Ana', [f1, op('restaurar', { de: f1.id, ...retratoDaCompra(local) })]);
+    ok(JSON.stringify(itensCanon(local)) === antes && local.modo === 'rapida' && local.aberta === true, 'com "de" o lote também devolve tudo');
+    const f2 = op('fecharLista');
+    await passo('fechar, e depois restaurar com "de" em outro lote', 'Bia', [f2]);
+    await passo('…o restaurar chega no lote seguinte', 'Bia', [op('restaurar', { de: f2.id, ...retratoDaCompra({ ...local, modo: 'rapida', itens: JSON.parse(antes) }) })]);
+    ok(JSON.stringify(itensCanon(local)) === antes && local.modo === 'rapida' && local.aberta === true, 'em lotes separados também devolve tudo');
+    // O fechar que já encontrou a lista fechada (o outro fechou ou finalizou antes): o desfazer dele não reabre nada.
+    const foto = retratoDaCompra(local);
+    await passo('o outro celular fecha antes', 'Bia', [op('fecharLista')]);
+    const f3 = op('fecharLista');
+    await passo('fechar o que já estava fechado + restaurar com "de" não reabre', 'Ana', [f3, op('restaurar', { de: f3.id, ...foto })]);
+    ok(local.aberta === false && local.itens.every(i => !i.pego && i.qtd === i.padrao), 'a lista continua fechada e zerada');
+    await passo('sem "de", o restaurar com a lista fechada devolve o retrato da op', 'Ana', [op('restaurar', foto)]);
+    ok(JSON.stringify(itensCanon(local)) === antes && local.modo === 'rapida' && local.aberta === true, 'compra de volta para os próximos passos');
+  }
+
+  console.log('\nItem fora da compra não é marcado');
+  {
+    const fora = local.itens.find(i => i.qtd === 0 && !i.pego);
+    await passo('marcar item com quantidade 0 (tela atrasada): aviso e nada muda', 'Bia', [op('marcar', { item: fora.id, valor: true })], { avisos: 1 });
+    ok(!local.itens.find(i => i.id === fora.id).pego, 'o item continua fora da compra e sem dono');
+  }
+
+  console.log('\nLimpar, trazer a lista do mês e finalizar a compra rápida');
+  await passo('limpar numa compra rápida esvazia a compra', 'Ana', [op('limpar')]);
+  ok(local.aberta === true && local.modo === 'rapida' && local.itens.every(i => i.qtd === 0 && !i.pego && !i.falta && i.obs === ''), 'continua compra rápida, vazia (não traz a lista do mês)');
+  await passo('põe Tomate, pega, tira a Cebola e traz a lista do mês', 'Ana', [
+    op('ajustar', { item: id('Tomate'), qtd: 4, obs: 'maduro' }), op('marcar', { item: id('Tomate'), valor: true }),
+    op('ajustar', { item: id('Cebola'), qtd: 2 }), op('ajustar', { item: id('Cebola'), qtd: 0 }),
+    op('abrirLista', { manter: true }),
+  ]);
+  ok(local.modo !== 'rapida' && it('Tomate').pego && it('Tomate').por === 'Ana' && it('Tomate').qtd === 4 && it('Tomate').obs === 'maduro', 'trazer a lista do mês preserva o que já estava na compra');
+  ok(it('Arroz').qtd === it('Arroz').padrao && it('Cebola').qtd === it('Cebola').padrao && it('Pilha').qtd === 0, 'o resto volta à quantidade de costume (Pilha, de costume 0, fica de fora)');
+  await passo('abrirLista com manter na lista do mês já aberta não faz nada', 'Bia', [op('ajustar', { item: id('Cebola'), qtd: 0 }), op('abrirLista', { manter: true })]);
+  ok(it('Cebola').qtd === 0 && it('Tomate').pego, 'o que estava "fora desta vez" continua fora');
+  await passo('abrirLista com manter que chega com a lista fechada não reabre nada', 'Ana', [op('fecharLista'), op('abrirLista', { manter: true })]);
+  ok(local.aberta === false && local.atividade[0].t === 'fechou', 'a lista continua fechada');
+  await passo('…nem depois de a compra ter sido finalizada pelo outro', 'Ana', [
+    op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: id('Tomate'), qtd: 1 }), op('marcar', { item: id('Tomate'), valor: true }),
+    op('finalizar', { compra: hex8(), info: { data: '2025-03-19', mercado: 'Feira', total: 3 } }), op('abrirLista', { manter: true }),
+  ]);
+  ok(local.aberta === false && local.ultima.mercado === 'Feira', 'finalizada e fechada; o "trazer a lista do mês" atrasado não abriu a lista do mês');
+  await passo('compra rápida: pôr, pegar e finalizar', 'Bia', [
+    op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: id('Tomate'), qtd: 2, preco: 5 }), op('ajustar', { item: id('Cebola'), qtd: 1 }),
+    op('marcar', { item: id('Tomate'), valor: true }),
+    op('finalizar', { compra: hex8(), info: { data: '2025-03-20', mercado: 'Feira', total: '' } }),
+  ]);
+  ok(local.aberta === false && local.modo !== 'rapida' && local.ultima.itens === 1 && local.ultima.total === 10, 'finalizar a compra rápida registra só o que foi pego e volta ao modo normal');
+  ok(local.itens.every(i => i.qtd === i.padrao), 'depois de finalizar cada item volta à quantidade de costume');
+  await passo('cliente antigo: abrirLista sem modo, com uma compra rápida aberta', 'Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: id('Tomate'), qtd: 1 }), op('abrirLista')]);
+  ok(local.aberta && local.modo !== 'rapida' && local.itens.every(i => i.qtd === i.padrao && !i.pego), 'abre a lista do mês inteira, zerada');
+  await passo('restaurar com item que não existe mais e campos estranhos', 'Ana', [op('fecharLista'), op('restaurar', { modo: 'completa', itens: [
+    { id: 'naoexist', qtd: 3, pego: true, por: 'Ana' }, null, 'x',
+    { id: id('Arroz'), qtd: -2, pego: true, por: 'Ana', obs: ' =x ', falta: true },
+    { id: id('Fubá'), pego: true, por: '  Nome   muito comprido demais para caber  ', quando: 'ontem', falta: true },
+    { id: id('Trigo'), qtd: '2.5', pego: 'sim', falta: true, obs: 'y'.repeat(100) },
+  ] })]);
+  ok(it('Arroz').qtd === 0 && !it('Arroz').pego && it('Arroz').por === '' && it('Fubá').pego && !it('Fubá').falta && it('Fubá').por.length <= 20 && it('Trigo').qtd === 2.5 && !it('Trigo').pego && it('Trigo').falta, 'restaurar limpa o que recebe como as outras ops');
+  await passo('volta ao normal', 'Ana', [op('limpar')]);
+
   console.log('\nReenvio');
   {
     const o = op('marcar', { item: id('Café'), valor: true });
@@ -236,6 +336,7 @@ async function testesDoMotor() {
     ok(st.eu() === 'Maria Aparecida Sant', 'nome guardado é cortado como no servidor (20, espaços juntos)', '    veio ' + JSON.stringify(st.eu()));
     st.iniciar();
     ok(await ate(() => st.S.carregado, 5000), 'o motor carrega o estado');
+    ok(st.S.base.sabeModo === true && st.S.base.modo === 'completa', 'o motor sabe que o servidor conhece a compra rápida');
     const item = () => st.S.estado.itens.find(i => i.nome === 'Arroz');
     const idA = item().id;
 
@@ -278,6 +379,26 @@ async function testesDoMotor() {
     await ate(() => st.pendentes() === 0, 5000);
     const fim = st.S.base.itens.find(i => i.id === idA);
     ok(fim.obs === 'da outra aba' && fim.preco === 9.99, 'e as duas ops chegam ao servidor');
+
+    // Fechar + Desfazer: o estado que volta do servidor não é "novidade do outro celular".
+    st.enviar({ t: 'abrirLista' });
+    await ate(() => st.pendentes() === 0, 5000);
+    const outro = st.S.estado.itens.filter(i => i.id !== idA && i.qtd > 0);
+    const infos = [];
+    const larga = st.aoMudar(i => { if (i && i.origem === 'servidor') infos.push(i); });
+    await api({ acao: 'sync', quem: 'Bia', v: 0, ops: [op('marcar', { item: outro[0].id, valor: true }), op('falta', { item: outro[1].id, valor: true })] });
+    ok(await ate(() => infos.some(i => i.pegos.length === 1) && infos.some(i => i.faltas.length === 1), 8000), 'o que a Bia pega ou não acha chega como novidade');
+    infos.length = 0;
+    const foto = retratoDaCompra(st.S.estado);
+    const fechou = st.enviar({ t: 'fecharLista' });
+    await ate(() => st.pendentes() === 0, 5000);
+    st.enviar({ t: 'restaurar', de: fechou.id, modo: foto.modo, itens: foto.itens });
+    ok(st.S.estado.aberta === true && st.S.estado.itens.find(i => i.id === outro[0].id).por === 'Bia', 'o Desfazer reabre na hora, na tela, com o item da Bia');
+    await ate(() => st.pendentes() === 0, 5000);
+    const volta = st.S.base;
+    ok(volta.aberta === true && volta.itens.find(i => i.id === outro[0].id).por === 'Bia' && volta.itens.find(i => i.id === outro[1].id).falta === true, 'e o servidor confirma a lista como estava');
+    ok(infos.length > 0 && infos.every(i => !i.pegos.length && !i.faltas.length), 'fechar e desfazer não disparam "Bia pegou…" nem "Não tinha…"', '    veio ' + JSON.stringify(infos.map(i => [i.pegos.length, i.faltas.length])));
+    larga();
     st.sair();
   } finally { globalThis.fetch = fetchReal; }
 }
