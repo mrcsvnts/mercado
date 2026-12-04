@@ -48,9 +48,23 @@ export function lerCodigo(texto) {
   let t = String(texto || '').trim();
   if (!t) return null;
   if (t[0] === '{') { try { return valida(JSON.parse(t)); } catch (_) { return null; } }
-  const m = t.match(/[#?&]c=([A-Za-z0-9_\-+/=%]+)/);
-  if (m) { try { t = decodeURIComponent(m[1]); } catch (_) { t = m[1]; } }
-  try { return valida(JSON.parse(b64urlParaTexto(t))); } catch (_) { return null; }
+  // Copiar de uma conversa ou de um arquivo costuma quebrar o link em linhas ou
+  // enfiar caracteres invisíveis no meio. Junta os pedaços até o código fechar.
+  t = t.replace(/[​-‍⁠﻿]/g, '');
+  const i = t.search(/[#?&]c=/);
+  if (i >= 0) t = t.slice(i + 3);
+  const partes = t.split(/\s+/).filter(Boolean);
+  let junto = '';
+  for (const p of partes) {
+    const limpo = (p.match(/^[A-Za-z0-9_\-+/=%]+/) || [''])[0];
+    if (!limpo) break;
+    junto += limpo;
+    let cod = junto;
+    try { cod = decodeURIComponent(junto); } catch (_) {}
+    try { const c = valida(JSON.parse(b64urlParaTexto(cod))); if (c) return c; } catch (_) {}
+    if (limpo.length < p.length) break;
+  }
+  return null;
 }
 
 export function gerarCodigo(c = conexao()) {
