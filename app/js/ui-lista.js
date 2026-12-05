@@ -7,7 +7,8 @@ import { S, enviar, aoMudar, eu, status, pendentes, agoraServidor, mensagemErro 
 import { retratoDaCompra } from './ops.js';
 import { abrirItem } from './ui-item.js';
 import { abrirCupom } from './ui-cupom.js';
-import { invalidarHistorico } from './ui-hist.js';
+import { invalidarHistorico, historicoGuardado } from './ui-hist.js';
+import { dicaDaLinha, renderSugCard, notaFechada, aplicarUma, abrirSugestoes, sugestoesParaVer, iniciarSugestoes } from './ui-sug.js';
 import { ico } from './icones.js';
 
 const LARG = 92;   // largura de cada botão escondido atrás da linha
@@ -42,7 +43,7 @@ function frequencia() {
   if (freq && Date.now() - freqEm < 60000) return freq;
   freq = {}; freqEm = Date.now();
   try {
-    const g = JSON.parse(localStorage.getItem('mercado:hist') || 'null'), visto = new Set();
+    const g = historicoGuardado(), visto = new Set();
     ((g && g.itens) || []).forEach(x => {
       if (!x || !x.i || visto.has(x.c + '|' + x.i)) return;
       visto.add(x.c + '|' + x.i); freq[x.i] = (freq[x.i] || 0) + 1;
@@ -86,6 +87,10 @@ function linha(i, agora, rap) {
   const skip = i.qtd <= 0, nt = i.falta && !skip, on = i.pego && !skip, outro = on && i.por && i.por !== eu();
   const det = [];
   if (skip) det.push(i.padrao > 0 ? 'Não precisa desta vez' : 'Só quando precisar');
+  // Sugestão de quantidade (só na compra do mês, enquanto ninguém mexeu no item): etiqueta para aceitar com um toque.
+  const dica = rap || skip ? null : dicaDaLinha(i, E());
+  if (dica && dica.pular) det.push('<span class="sg-t">Talvez não precise desta vez</span>');
+  const sg = dica && dica.q != null ? `<button type="button" class="sg num" data-sg="${esc(i.id)}" aria-label="Usar a sugestão para ${esc(i.nome)}: ${esc(dica.texto)}">sugere ${esc(dica.texto)}</button>` : '';
   if (nt) det.push('<span class="nt-t">Não tinha no mercado</span>');
   if (outro) det.push(`<span class="quem"><i class="av-p so-m3" aria-hidden="true">${esc(String(i.por).trim().charAt(0).toUpperCase())}</i>pego por ${esc(i.por)}${i.quando ? ' · ' + esc(haQuanto(i.quando, agora)) : ''}</span>`);
   if (i.obs) det.push(esc(i.obs));
@@ -101,7 +106,7 @@ function linha(i, agora, rap) {
   return `<div class="sw ${on ? 'on' : ''} ${skip ? 'skip' : ''} ${nt ? 'nt' : ''} ${outro ? 'outro' : ''}" data-id="${id}">`
     + `<div class="act del ${rap ? 'tira' : ''}">${dir}</div>${esq}`
     + `<div class="row ${flash.has(i.id) ? 'flash' : ''}" data-id="${id}" role="checkbox" aria-checked="${on}" tabindex="0"><span class="circ">${CHECK}</span>`
-    + `<div class="body"><span class="txt"><span class="nm">${esc(i.nome)}</span>${det.length ? `<span class="dt num">${det.join('<span class="sp"> · </span>')}</span>` : ''}</span>${q}`
+    + `<div class="body"><span class="txt"><span class="nm">${esc(i.nome)}</span>${det.length ? `<span class="dt num">${det.join('<span class="sp"> · </span>')}</span>` : ''}${sg}</span>${q}`
     + `<button type="button" class="mais" data-mais="${id}" aria-label="Editar ${esc(i.nome)}">${ico('mais')}</button></div></div></div>`;
 }
 
@@ -149,6 +154,7 @@ export function renderLista() {
   const list = $('list');
   // Sempre no fim da lista: o caminho para voltar à tela inicial sem salvar nada.
   const fim = '<div class="fim">' + (rap ? '<button type="button" class="linkbtn" data-fim="mes">Trazer a lista do mês</button>' : '')
+    + (!rap && sugestoesParaVer(est) ? '<button type="button" class="linkbtn" data-fim="sug">Ver sugestões de quantidade</button>' : '')
     + '<button type="button" class="linkbtn" data-fim="fechar">Fechar lista sem salvar</button></div>';
   if (!S.carregado) {
     list.innerHTML = status() === 'offline'
@@ -194,6 +200,7 @@ export function renderLista() {
   $('btnFechar').classList.toggle('so-ios', c.on > 0);
 
   renderPend(est);
+  renderSugCard(est, c.on > 0);
   $('dlMerc').innerHTML = (est.mercados || []).map(m => `<option value="${esc(m)}">`).join('');
 
   const aberta = est.aberta !== false;
@@ -216,7 +223,11 @@ function renderPend(est) {
   if (status() === 'erro' && mensagemErro()) {
     h += `<div class="banner red">${ico('erro')}<span class="t">${esc(mensagemErro())}<small>Suas alterações ficam guardadas neste aparelho.</small></span><button type="button" class="pill" id="pAjustes">Ajustes</button></div>`;
   }
-  if (p.length) {
+  // Mais de 3 dias esperando (o servidor marca 'velho' e para de tentar sozinho): tentar de novo ou desistir.
+  const velhos = p.length && !pr && p.every(x => x.velho);
+  if (velhos) {
+    h += `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'A SEFAZ não entregou o cupom de ' + dm(p[0].em) : 'A SEFAZ não entregou ' + p.length + ' cupons'}<small>Já faz dias. Toque para tentar de novo ou desistir dele.</small></span><button type="button" class="pill" id="pTentar">Ver</button></div>`;
+  } else if (p.length) {
     h += pr
       ? `<div class="banner ok">${ico('okCirc')}<span class="t">O cupom de ${dm(pr.em)} chegou na SEFAZ<small>Toque para importar com os preços exatos.</small></span><button type="button" class="pill" id="pTentar">Importar</button></div>`
       : `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'Cupom de ' + dm(p[0].em) + ' esperando a SEFAZ' : p.length + ' cupons esperando a SEFAZ'}<small>O mercado tem até 24 h para enviar. O app confere sozinho e avisa aqui.</small></span><button type="button" class="pill" id="pTentar">Tentar</button></div>`;
@@ -232,9 +243,11 @@ function renderFechada(est) {
     + (u ? `<span class="tot num">${esc(brl(u.total))}</span><p>${esc(dataLonga(u.data))}${u.mercado ? ' · ' + esc(u.mercado) : ''}<br>${esc(u.itens)} ${Number(u.itens) === 1 ? 'item' : 'itens'} · ${u.origem === 'cupom' ? 'valores do cupom fiscal' : 'lançada no app'}</p>` : '')
     + `<button type="button" class="linkbtn" id="fVerHist">Ver no histórico</button></div>`
     + cartoesNova(est)
+    + notaFechada()
     + (u && u.origem !== 'cupom' ? `<button type="button" class="abrir" id="fCupom"><span class="ic2">${ico('qr')}</span><span><b>Importar o cupom</b><small>Troca os valores lançados pelos exatos e atualiza a lista</small></span></button>` : '');
   $('fVerHist').onclick = () => document.querySelector('[data-tab=vHist]').click();
   if ($('fCupom')) $('fCupom').onclick = () => abrirCupom();
+  const an = $('fechada').querySelector('[data-antigo]'); if (an) an.onclick = () => abrirCupom();
 }
 
 // As duas formas de começar uma lista (tela da lista fechada e folha do botão "+").
@@ -422,7 +435,9 @@ function ligaLista() {
     const sg = t.closest('[data-sug]');
     if (sg) { porNaCompra(sg.dataset.sug); return; }
     const fm = t.closest('[data-fim]');
-    if (fm) { if (fm.dataset.fim === 'mes') trazerMes(); else fechar(); return; }
+    if (fm) { if (fm.dataset.fim === 'mes') trazerMes(); else if (fm.dataset.fim === 'sug') abrirSugestoes(); else fechar(); return; }
+    const su = t.closest('[data-sg]');
+    if (su) { aplicarUma(su.dataset.sg); return; }
     const a = t.closest('.act [data-a]');
     if (a) {
       const id = a.closest('.sw').dataset.id; fecharSw();
@@ -737,12 +752,14 @@ function abrirFinalizar() {
 const VERBO = { pegou: 'pegou', soltou: 'devolveu', faltou: 'não achou', adicionou: 'adicionou', removeu: 'apagou', finalizou: 'finalizou a compra', abriu: 'abriu a lista', fechou: 'fechou a lista', reabriu: 'reabriu a lista como estava' };
 // 'abriu' com nome = jeito de abrir (o app antigo em cache mostra "abriu a lista compra rápida", que ainda se entende).
 const ABRIU = { 'compra rápida': 'abriu uma compra rápida', 'lista do mês': 'trouxe a lista do mês' };
+// 'importou' = cupom antigo guardado só no histórico (o app antigo em cache mostra a palavra crua, que ainda se entende).
+const importou = x => x.t === 'importou' ? 'guardou no histórico um cupom antigo' + (x.n ? ' de' : '') : '';
 function renderAtividade() {
   const a = E().atividade || [], agora = agoraServidor(), meu = eu();
   $('aBody').innerHTML = a.length
     ? `<div class="group">${a.map(x => {
       const q = String(x.q || ''), sou = q === meu, abriu = x.t === 'abriu' && ABRIU[x.n];
-      return `<div class="arow"><span class="av ${sou ? 'eu' : ''}" aria-hidden="true">${esc((q || '?').charAt(0).toUpperCase())}</span><span class="txt">${esc(sou ? 'Você' : (q || 'Alguém'))} ${esc(abriu || VERBO[x.t] || x.t)}${x.n && !abriu ? ' <b>' + esc(x.n) + '</b>' : ''}<small>${esc(haQuanto(x.em, agora))}</small></span></div>`;
+      return `<div class="arow"><span class="av ${sou ? 'eu' : ''}" aria-hidden="true">${esc((q || '?').charAt(0).toUpperCase())}</span><span class="txt">${esc(sou ? 'Você' : (q || 'Alguém'))} ${esc(abriu || importou(x) || VERBO[x.t] || x.t)}${x.n && !abriu ? ' <b>' + esc(x.n) + '</b>' : ''}<small>${esc(haQuanto(x.em, agora))}</small></span></div>`;
     }).join('')}</div><p class="note">Mostra as últimas 30 ações de vocês dois.</p>`
     : '<p class="empty">Nada por aqui ainda.<br>Quando um de vocês pegar, adicionar ou apagar um item, aparece nesta lista.</p>';
 }
@@ -832,6 +849,7 @@ export function iniciarLista() {
   $('fechada').addEventListener('click', escolherNova);
   $('nBody').addEventListener('click', escolherNova);
   ligaMenu();
+  iniciarSugestoes(() => renderLista());
   // Pele Material 3: a onda do progresso é um traço SVG dentro da barra (o CSS decide quando ela aparece).
   let onda = 'M2 5Q12 11 22 5'; for (let x = 42; x <= 1202; x += 20) onda += 'T' + x + ' 5';
   $('cBar').innerHTML = `<svg class="so-m3 onda-svg" aria-hidden="true"><path pathLength="1200" d="${onda}"/></svg>`;

@@ -24,6 +24,8 @@ const ESSENCIAIS = [
   'js/ui-config.js',
   'js/ui-cupom.js',
   'js/ui-hist.js',
+  'js/sugestao.js',
+  'js/ui-sug.js',
   'manifest.webmanifest',
 ];
 // Bons de ter; se algum faltar, a instalação segue.

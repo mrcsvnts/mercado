@@ -43,11 +43,20 @@ export function hojeISO() {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
-export function dataLonga(s) {
+// "seg, 18 de maio". Data de outro ano leva o ano ("qui, 18 de dezembro de 2025"): cupom antigo não se confunde
+// com o do mesmo dia deste ano. 'hoje' ('aaaa-mm-dd') só para teste.
+export function dataLonga(s, hoje) {
   const [y, m, d] = String(s || '').slice(0, 10).split('-').map(Number);
   if (!y || !m || !d) return String(s || '');
   const dt = new Date(y, m - 1, d);
-  return SEM[dt.getDay()] + ', ' + d + ' de ' + MESES[m - 1];
+  return SEM[dt.getDay()] + ', ' + d + ' de ' + MESES[m - 1] + (y !== Number(String(hoje || hojeISO()).slice(0, 4)) ? ' de ' + y : '');
+}
+
+// "18/05", ou "18/05/2025" quando a data é de outro ano.
+export function dataCurta(s, hoje) {
+  const [y, m, d] = String(s || '').slice(0, 10).split('-');
+  if (!y || !m || !d) return String(s || '');
+  return d + '/' + m + (y !== String(hoje || hojeISO()).slice(0, 4) ? '/' + y : '');
 }
 
 // "há 2 min" a partir de um instante em ms. 'agora' permite corrigir o relógio pelo do servidor.

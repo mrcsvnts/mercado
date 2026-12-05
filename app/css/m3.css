@@ -536,3 +536,14 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .alert div{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}
 [data-pele="m3"] .alert button{height:40px;padding:0 16px;border-radius:20px;color:var(--md-primary);font:500 14px/20px var(--f);letter-spacing:.1px;transition:border-radius var(--d-fast) var(--sp-fast)}
 [data-pele="m3"] .alert button.red{color:var(--md-error)}
+
+/* sugestões de quantidade (js/ui-sug.js) */
+/* a etiqueta "sugere N" fica numa linha própria, embaixo do nome: não espreme o nome em tela estreita, e a área de
+   toque é só a que se vê (tocar no resto da linha continua marcando o item) */
+[data-pele="m3"] .sg{display:block;width:max-content;max-width:100%;height:32px;margin:4px 0 0;padding:0 12px;border-radius:16px;box-shadow:inset 0 0 0 1px var(--md-primary);color:var(--md-primary);font:500 12px/16px var(--f);letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-pele="m3"] .sg-t{color:var(--md-primary)}
+[data-pele="m3"] .sug-nota{margin:12px 4px 0}
+[data-pele="m3"] .sug-q{color:var(--md-primary);font-weight:500}
+[data-pele="m3"] :is(.sug-item,.sug-aprende) .lk-mini{margin-left:-8px}
+[data-pele="m3"] .sug-aprende .lk-mini{display:block;margin-top:4px}
+[data-pele="m3"] .lk-mini:disabled{color:var(--md-on-surface-variant);cursor:default}

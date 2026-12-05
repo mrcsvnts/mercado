@@ -110,12 +110,12 @@ async function comecar() {
 
   iniciarLista(); iniciarConfig(); ligaAbas();
 
-  // Histórico e relatórios dependem das compras: se a última compra mudou, recarrega.
-  let marca = JSON.stringify(S.estado.ultima);
+  // Histórico e relatórios dependem das compras: se a última compra (ou a versão do histórico) mudou, recarrega.
+  let marca = JSON.stringify([S.estado.ultima, S.base.hv]);
   let conferiu = false;
   aoMudar(info => {
     if (!info || info.origem !== 'servidor') return;
-    const m = JSON.stringify(S.estado.ultima);
+    const m = JSON.stringify([S.estado.ultima, S.base.hv]);
     if (m !== marca) { marca = m; invalidarHistorico(); if (aba !== 'vLista') montaAba(); }
     // Uma vez por abertura: pergunta se a SEFAZ já liberou os cupons guardados.
     if (!conferiu && S.carregado) {

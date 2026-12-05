@@ -42,6 +42,11 @@ function desenha() {
       <label class="f"><span>Vibração<small>${temVib ? 'Um toque curto ao marcar e quando o outro pega um item.' : 'Este aparelho não vibra pelo navegador.'}</small></span><input type="checkbox" class="chave" id="gVib" ${pref('vibra', '1') !== '0' ? 'checked' : ''} ${temVib ? '' : 'disabled'}></label>
     </div>
 
+    <div class="lbl">Compra do mês</div>
+    <div class="form">
+      <label class="f"><span>Sugerir quantidades<small>Pelo que vocês levaram nos últimos meses. Nada muda sozinho: o app só sugere.</small></span><input type="checkbox" class="chave" id="gSug" ${pref('sug', '1') !== '0' ? 'checked' : ''}></label>
+    </div>
+
     <div class="lbl">Tema</div>
     <div class="seg tres" role="group" aria-label="Tema" id="gTema">
       <button type="button" data-t="" aria-pressed="${!tema}">Automático</button><button type="button" data-t="claro" aria-pressed="${tema === 'claro'}">Claro</button><button type="button" data-t="escuro" aria-pressed="${tema === 'escuro'}">Escuro</button>
@@ -94,6 +99,8 @@ function desenha() {
   };
   $('gTela').onchange = () => { salvarPref('tela', $('gTela').checked ? '1' : '0'); atualizarTela(); };
   $('gVib').onchange = () => { salvarPref('vibra', $('gVib').checked ? '1' : '0'); vibrar(20); };
+  // Ligar de novo também desfaz um "Agora não" antigo: as sugestões voltam a aparecer na lista.
+  $('gSug').onchange = () => { salvarPref('sug', $('gSug').checked ? '1' : '0'); if ($('gSug').checked) salvarPref('sugVista', null); dispatchEvent(new Event('mercado:sug')); };
   $('gTema').onclick = e => {
     const b = e.target.closest('[data-t]'); if (!b) return;
     salvarPref('tema', b.dataset.t || null); aplicarTema();

@@ -387,3 +387,15 @@ html[data-pele="ios"].com-folha{overflow:hidden}
 [data-pele="ios"] #aberta>.busca{order:3}
 [data-pele="ios"] #aberta>#sug{order:4}
 [data-pele="ios"] #aberta>#corpo{order:5}
+
+/* sugestões de quantidade (js/ui-sug.js) */
+/* a etiqueta "sugere N" fica numa linha própria, embaixo do nome: não espreme o nome em tela estreita, e a área de
+   toque é só a que se vê (tocar no resto da linha continua marcando o item) */
+[data-pele="ios"] .sg{display:block;width:max-content;max-width:100%;min-height:32px;margin:5px 0 1px;padding:4px 12px;border-radius:16px;background:var(--tint);color:var(--accent);font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-pele="ios"] .sg-t{color:var(--accent)}
+[data-pele="ios"] .sug-nota{margin:12px 4px 0}
+[data-pele="ios"] .sug-q{color:var(--accent);font-weight:600}
+[data-pele="ios"] .check small{color:var(--sec);font-size:13px;margin-top:2px}
+[data-pele="ios"] :is(.sug-item,.sug-aprende) .lk-mini{padding-left:0}
+[data-pele="ios"] .sug-aprende .lk-mini{display:block}
+[data-pele="ios"] .lk-mini:disabled{color:var(--sec)}

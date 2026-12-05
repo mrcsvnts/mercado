@@ -215,7 +215,9 @@ const buscador = {
       txt = fs.readFileSync(NFCE, 'utf8');
       // Cupom "de hoje"; e, se o link trouxer uma chave de 44 dígitos, o cupom assume essa chave
       // (assim dá para importar mais de um cupom de teste).
-      txt = txt.replace(/<dhEmi>\d{4}-\d{2}-\d{2}/, '<dhEmi>' + formataData(Date.now(), 'America/Recife', 'yyyy-MM-dd'));
+      // Para testar cupom antigo: "&dia=aaaa-mm-dd" no link define a data da nota.
+      const dia = url.match(/[?&]dia=(\d{4}-\d{2}-\d{2})/);
+      txt = txt.replace(/<dhEmi>\d{4}-\d{2}-\d{2}/, '<dhEmi>' + (dia ? dia[1] : formataData(Date.now(), 'America/Recife', 'yyyy-MM-dd')));
       const m = url.match(/(\d{44})/);
       if (m) txt = txt.replace(/Id="NFe\d{44}"/, 'Id="NFe' + m[1] + '"');
     } else throw new Error('DNS error: ' + url);

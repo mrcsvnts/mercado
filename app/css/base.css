@@ -29,6 +29,11 @@ body.sem-conexao .view:not(#vBoas),body.sem-conexao .tabs,body.sem-conexao .fab{
 /* sugestões da compra rápida: no modo compra (dentro do mercado) saem da frente */
 body.modo .sugs{display:none}
 
+/* sugestões de quantidade: dentro do mercado (modo compra) o aviso e as etiquetas saem da frente */
+body.modo #sugCard,body.modo .sg,body.modo .sg-t{display:none}
+.sug-b{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:6px}
+.check small{display:block}
+
 /* deslizar a linha: os botões ficam atrás dela */
 .sw{position:relative;overflow:hidden}
 .sw .row{position:relative;z-index:1;touch-action:pan-y;transition:transform .25s ease}

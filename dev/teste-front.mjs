@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const { aplicarOp, retratoDaCompra } = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'ops.js')).href);
+const SG = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'sugestao.js')).href);
+const OPS = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'ops.js')).href);
+const UTIL = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'util.js')).href);
 
 const PORTA = 5198;
 const BASE = 'http://127.0.0.1:' + PORTA;
@@ -176,6 +179,17 @@ async function testes() {
     op('guardarCupom', { url: 'https://evil.example/x?sefaz.pe.gov.br&p=' + chave44 }), op('guardarCupom', { url: 'https://sefaz.pe.gov.br.evil.example/?p=' + chave44 }),
     op('guardarCupom', { url: 'https://a@evil.example/#sefaz.pe.gov.br' }),
   ]);
+  {
+    // A chave traz o ano e o mês da nota (AAMM): cupom de meses atrás não entra na espera, nem aqui nem no servidor.
+    const ha6 = new Date(); ha6.setDate(15); ha6.setMonth(ha6.getMonth() - 6);
+    const aamm = String(ha6.getFullYear()).slice(2) + String(ha6.getMonth() + 1).padStart(2, '0');
+    const chaveAntiga = ('26' + aamm + '7'.repeat(44)).slice(0, 44);
+    const agora = new Date(); const aammHoje = String(agora.getFullYear()).slice(2) + String(agora.getMonth() + 1).padStart(2, '0');
+    ok(OPS.chaveVelha(chaveAntiga) === true && OPS.chaveVelha(('26' + aammHoje + '7'.repeat(44)).slice(0, 44)) === false && OPS.chaveVelha('123') === false && OPS.chaveVelha('') === false, 'chaveVelha: nota de 6 meses atrás é velha; a deste mês e chave inválida, não');
+    const antes = (local.pendentes || []).length;
+    await passo('cupom de meses atrás não fica guardado para depois', 'Ana', [op('guardarCupom', { url: 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + chaveAntiga + '|2|1|1|X' })]);
+    ok((local.pendentes || []).length === antes && !(local.pendentes || []).some(p => p.chave === chaveAntiga), 'e a fila de pendentes continua do mesmo tamanho');
+  }
 
   console.log('\nFinalizar, limpar, abrir e fechar');
   await passo('finalizar com itens pegos (total = soma dos preços)', 'Ana', [op('finalizar', { compra: hex8(), info: { data: '2025-03-10', mercado: '  Mercado do Bairro  ', total: '' } })]);
@@ -313,6 +327,282 @@ async function testes() {
     const depois = aplicarOp(semDono, op('marcar', { item: cafe, valor: true }), 'Ana');
     ok(depois.itens.find(i => i.id === cafe).por === '', 'o espelho não troca o dono de item pego sem dono (o servidor avisa o conflito)');
   }
+
+  console.log('\nSugestão: o que o servidor entrega');
+  {
+    ok(typeof local.hv === 'number' && SG.servidorSugere(local), 'o estado traz a versão do histórico (hv)');
+    let h = await api({ acao: 'historico', quem: 'Ana' });
+    ok(h.ok && h.tipos && typeof h.hv === 'number' && h.hv === local.hv, 'o histórico traz os tipos e a mesma versão do estado', '    veio hv ' + h.hv + ' e ' + local.hv);
+    ok(h.compras.length > 0 && h.compras.every(c => h.tipos[c.id] === 'mes' || h.tipos[c.id] === 'rapida'), 'toda compra tem tipo: do mês ou rápida');
+    const feira = h.compras.find(c => c.mercado === 'Feira');
+    ok(feira && h.tipos[feira.id] === 'rapida', 'compra finalizada no modo rápido fica como compra rápida');
+    const bairro = h.compras.find(c => c.mercado === 'Mercado do Bairro');
+    ok(bairro && h.tipos[bairro.id] === 'mes', 'compra finalizada com a lista do mês fica como compra do mês');
+    const hvAntes = h.hv;
+    await passo('mudar o tipo de uma compra (o espelho não muda nada)', 'Ana', [op('tipoCompra', { compra: feira.id, tipo: 'mes' })], { ultima: false });
+    h = await api({ acao: 'historico', quem: 'Ana' });
+    ok(h.tipos[feira.id] === 'mes' && h.hv > hvAntes && local.hv === h.hv, 'o tipo muda e a versão do histórico sobe');
+    await passo('tipo inválido e compra que não existe são ignorados', 'Ana', [op('tipoCompra', { compra: feira.id, tipo: 'semanal' }), op('tipoCompra', { compra: 'naoexist', tipo: 'rapida' })], { ultima: false });
+    h = await api({ acao: 'historico', quem: 'Ana' });
+    ok(h.tipos[feira.id] === 'mes', 'continua compra do mês');
+    const hv2 = h.hv;
+    await passo('mexer na lista não sobe a versão do histórico', 'Ana', [op('ajustar', { item: id('Fubá'), qtd: 2 })]);
+    ok(local.hv === hv2, 'hv igual depois de ajustar um item');
+    // O módulo aceita o histórico do servidor do jeito que ele vem.
+    const hist = { compras: h.compras.map(c => ({ ...c, tipo: h.tipos[c.id] })), itens: h.itens };
+    const r2 = SG.sugerir(hist, local.itens, '2025-04-15');
+    ok(r2.nivel === 'aprendendo' && r2.nMes >= 1 && r2.lista.length === 0, 'com o histórico curto do servidor: ainda aprendendo, nenhuma sugestão', '    veio ' + JSON.stringify({ n: r2.nivel, m: r2.nMes }));
+  }
+}
+
+// O cálculo da sugestão (app/js/sugestao.js), sem servidor: históricos montados à mão.
+function testesDaSugestao() {
+  const { sugerir } = SG;
+  const HOJE = '2026-12-04';
+  const DATAS = ['2026-04-05', '2026-05-03', '2026-06-07', '2026-07-05', '2026-08-02', '2026-09-06', '2026-10-04', '2026-11-08'];
+  const item = (id, padrao, un, secao, preco) => ({ id, nome: id, padrao, un: un || 'un', secao: secao || 'Mercearia', preco: preco == null ? null : preco });
+  const ITENS = [
+    item('arroz', 3, 'un', 'Mercearia', 20), item('feijao', 2, 'un', 'Mercearia', 8), item('cafe', 4, 'un', 'Mercearia', 15),
+    item('sabao', 1, 'un', 'Limpeza', 12), item('amaciante', 1, 'un', 'Limpeza', 10), item('vela', 1, 'un', 'Outros', 5),
+    item('tomate', 1, 'kg', 'Verduras e legumes', 6), item('ovos', 0, 'un', 'Mercearia', 18), item('acucar', 10, 'un', 'Mercearia', null),
+    item('novidade', 1, 'un', 'Outros', 9), item('queijo', 1, 'kg', 'Mercearia', 40), item('nunca', 1, 'un', 'Outros', 2),
+  ];
+  // O que entra em cada uma das 8 compras do mês (null = não entrou).
+  const SERIE = {
+    arroz: [5, 5, 5, 5, 5, 5, 5, 5], feijao: [2, 2, 2, 2, 2, 2, 2, 2], cafe: [2, 2, 2, 2, 2, 2, 2, 2],
+    sabao: [1, null, 1, null, 1, null, 1, null], amaciante: [null, 1, null, 1, null, 1, null, 1], vela: [1, null, null, null, null, null, null, null],
+    tomate: [1.3, 1.7, 1.45, 1.6, 1.25, 1.8, 1.5, 1.55], ovos: [1, 1, 1, 1, 1, 1, 1, 1], acucar: [11, 11, 11, 11, 11, 11, 11, 11],
+    novidade: [null, null, null, null, null, null, null, 1],
+  };
+  // Histórico com as últimas n compras do mês.
+  function monta(n, serie) {
+    serie = serie || SERIE;
+    const compras = [], itens = [];
+    for (let k = 8 - n; k < 8; k++) {
+      compras.push({ id: 'c' + k, data: DATAS[k], tipo: 'mes', total: 500 + k, itens: 0 });
+      Object.keys(serie).forEach(i => { const q = serie[i][k]; if (q != null) itens.push({ c: 'c' + k, i, q, u: ITENS.find(x => x.id === i).un }); });
+    }
+    return { compras, itens };
+  }
+  const junta = (h, compras, itens) => ({ compras: h.compras.concat(compras), itens: h.itens.concat(itens || []) });
+
+  console.log('\nSugestão: pouco histórico');
+  let r = sugerir({ compras: [], itens: [] }, ITENS, HOJE);
+  ok(r.nivel === 'aprendendo' && r.nMes === 0 && r.faltam === 4 && r.lista.length === 0 && r.diasDesde === null, '0 compras: aprendendo, faltam 4, nada sugerido');
+  r = sugerir(null, ITENS, HOJE);
+  ok(r.nivel === 'aprendendo' && r.lista.length === 0 && r.porItem.arroz.q === 3, 'sem histórico nenhum (null): não quebra e fica o de costume');
+  ok(sugerir(monta(8), null, HOJE).lista.length === 0 && sugerir(monta(8), [], '').lista.length === 0, 'sem itens ou sem data: não quebra');
+  [1, 2, 3].forEach(n => {
+    r = sugerir(monta(n), ITENS, HOJE);
+    ok(r.nivel === 'aprendendo' && r.nMes === n && r.faltam === 4 - n && r.lista.length === 0, n + ' compra(s) do mês: aprendendo, faltam ' + (4 - n), '    veio ' + JSON.stringify({ n: r.nivel, m: r.nMes, f: r.faltam, l: r.lista.length }));
+    ok(ITENS.every(i => r.porItem[i.id].q === i.padrao && r.porItem[i.id].tipo === 'igual' && !r.porItem[i.id].muda), n + ' compra(s): todo item fica com a quantidade de costume');
+  });
+  ok(r.gasto.costume > 0 && r.gasto.sugerido === r.gasto.costume, 'aprendendo: a estimativa de gasto é a do costume');
+  r = sugerir(monta(4), ITENS, HOJE);
+  ok(r.nivel === 'media' && r.nMes === 4 && r.faltam === 0, '4 compras do mês: começa a sugerir, com confiança média');
+  ok(r.porItem.arroz.tipo === 'mais' && r.porItem.arroz.q === 4 && r.porItem.arroz.nivel === 'media', '4 compras: arroz (costume 3, levou 5) sobe só até 4: ainda puxa para o costume', '    veio ' + JSON.stringify(r.porItem.arroz));
+  ok(r.lista.every(S => S.tipo === 'mais' || S.tipo === 'menos'), '4 compras: ainda não manda tirar nem voltar item', '    veio ' + r.lista.map(S => S.id + ':' + S.tipo));
+
+  console.log('\nSugestão: 8 compras do mês');
+  const h8 = monta(8);
+  r = sugerir(h8, ITENS, HOJE);
+  const P = r.porItem;
+  ok(r.nivel === 'alta' && r.nMes === 8 && r.intervalo === 32 && r.diasDesde === 26 && r.furos.length === 0, '8 compras: nível alto, intervalo típico 32 dias, 26 dias desde a última', '    veio ' + JSON.stringify({ n: r.nivel, m: r.nMes, T: r.intervalo, d: r.diasDesde }));
+  ok(P.arroz.tipo === 'mais' && P.arroz.q === 5 && P.arroz.classe === 'sempre' && P.arroz.nivel === 'alta' && P.arroz.muda, 'comprado sempre, acima do costume: sugere mais (3 → 5)', '    veio ' + JSON.stringify(P.arroz));
+  ok(/levaram 5, 5, 5 e 5/.test(P.arroz.motivo) && P.arroz.vezes === 6 && P.arroz.de === 6, 'a explicação mostra o que foi levado nos últimos meses', '    veio ' + P.arroz.motivo);
+  ok(P.feijao.tipo === 'igual' && P.feijao.q === 2 && !P.feijao.muda, 'comprado sempre igual ao costume: nada a sugerir');
+  ok(P.cafe.tipo === 'menos' && P.cafe.q === 3, 'comprado sempre, abaixo do costume: sugere menos (4 → 3)', '    veio ' + JSON.stringify(P.cafe));
+  ok(P.acucar.tipo === 'igual' && P.acucar.q === 10, 'diferença pequena (10 → 11) não vira sugestão');
+  ok(P.sabao.classe === 'asVezes' && P.sabao.tipo === 'igual' && P.sabao.q === 1, 'comprado mês sim, mês não, e já está na vez: fica na lista', '    veio ' + JSON.stringify(P.sabao));
+  ok(P.amaciante.classe === 'asVezes' && P.amaciante.tipo === 'pular' && P.amaciante.q === 0 && P.amaciante.nivel === 'media', 'comprado mês sim, mês não, e entrou na última: talvez não precise', '    veio ' + JSON.stringify(P.amaciante));
+  ok(/uns 2 meses/.test(P.amaciante.motivo), 'e a explicação diz de quanto em quanto tempo entra', '    veio ' + P.amaciante.motivo);
+  ok(P.vela.classe === 'raro' && P.vela.tipo === 'pular' && /só em 1 dos últimos 8 meses/.test(P.vela.motivo), 'comprado uma vez, lá atrás: quase nunca entra', '    veio ' + JSON.stringify(P.vela));
+  ok(P.novidade.tipo === 'igual' && P.novidade.q === 1 && !P.novidade.muda && /aprendendo este item/.test(P.novidade.motivo), 'comprado uma vez, agora: item novo fica com o costume (sem zero pelos meses em que não existia)', '    veio ' + JSON.stringify(P.novidade));
+  ok(P.nunca.tipo === 'igual' && P.nunca.q === 1 && !P.nunca.muda, 'item que nunca apareceu nas notas: fica o de costume');
+  ok(P.tomate.tipo === 'mais' && P.tomate.q === 1.5 && Math.abs(P.tomate.q / 0.5 - Math.round(P.tomate.q / 0.5)) < 1e-9, 'kg com fração: sugestão em passos de 0,5 (1 → 1,5)', '    veio ' + JSON.stringify(P.tomate));
+  ok(P.ovos.tipo === 'voltar' && P.ovos.q === 1 && P.ovos.muda, 'fora da lista do mês (costume 0) mas comprado sempre: sugere voltar', '    veio ' + JSON.stringify(P.ovos));
+  ok(JSON.stringify(r.lista.map(S => S.id)) === JSON.stringify(['arroz', 'cafe', 'tomate', 'amaciante', 'vela', 'ovos']), 'a lista de sugestões traz só o que muda: quantidades, depois "talvez não", depois "voltar"', '    veio ' + r.lista.map(S => S.id));
+  // costume: 3×20 + 2×8 + 4×15 + 12 + 10 + 5 + 6 + 9 + 40 + 2 = 220; sugerido: 5×20 + 16 + 3×15 + 12 + 10 + 5 + 1,5×6 + 9 + 40 + 2 = 248
+  // "Talvez não precise" (amaciante, vela) não é descontado: na folha essas vêm desmarcadas.
+  ok(r.gasto.costume === 220 && r.gasto.sugerido === 248 && r.gasto.semPreco === 1 && r.gasto.comPreco === 10, 'estimativa de gasto: 220 pelo costume, 248 com as trocas de quantidade, 1 item sem preço', '    veio ' + JSON.stringify(r.gasto));
+  ok(JSON.stringify(r.gasto.ultimas) === '[505,506,507]', 'e os totais das três últimas compras do mês');
+  ok(SG.fraseCurta(P.arroz) === 'de costume 3, sugestão 5' && SG.fraseCurta(P.tomate) === 'de costume 1 kg, sugestão 1,5 kg' && SG.fraseCurta(P.vela) === 'talvez não precise desta vez' && SG.fraseCurta(P.feijao) === '', 'frases curtas das sugestões');
+
+  console.log('\nSugestão: compra rápida, ordem e repetição');
+  {
+    const s3 = { ...SERIE, arroz: [3, 3, 3, 3, 3, 3, 3, 3], tomate: [1, 1, 1, 1, 1, 1, 1, 1] };
+    const base = monta(8, s3);
+    const semRapida = sugerir(base, ITENS, HOJE);
+    ok(semRapida.porItem.arroz.tipo === 'igual' && semRapida.porItem.tomate.tipo === 'igual', 'sem compra rápida: arroz 3 e tomate 1 ficam como estão');
+    // Uma reposição no meio de cada mês: 1 arroz e 1 kg de tomate.
+    const rap = [], li = [];
+    DATAS.forEach((d, k) => {
+      const dia = d.slice(0, 8) + '20';
+      rap.push({ id: 'r' + k, data: dia, tipo: 'rapida', total: 30, itens: 2 });
+      li.push({ c: 'r' + k, i: 'arroz', q: 1, u: 'un' }, { c: 'r' + k, i: 'tomate', q: 1, u: 'kg' });
+    });
+    const com = sugerir(junta(base, rap, li), ITENS, HOJE);
+    ok(com.nMes === semRapida.nMes && com.intervalo === semRapida.intervalo && com.diasDesde === semRapida.diasDesde, 'compra rápida no meio do mês não mexe no intervalo nem na conta das compras do mês');
+    ok(com.porItem.arroz.tipo === 'mais' && com.porItem.arroz.q === 4 && /reposto no meio do mês/.test(com.porItem.arroz.motivo), 'mas conta como consumo: arroz 3 + 1 reposto vira sugestão de 4', '    veio ' + JSON.stringify(com.porItem.arroz));
+    ok(com.porItem.tomate.tipo === 'igual' && com.porItem.tomate.q === 1, 'perecível: a reposição não aumenta a compra do mês', '    veio ' + JSON.stringify(com.porItem.tomate));
+    ok(JSON.stringify(com.gasto.ultimas) === JSON.stringify(semRapida.gasto.ultimas), 'e o total das compras rápidas não entra nas "últimas compras do mês"');
+    const hoje2 = sugerir(junta(base, [{ id: 'rx', data: '2026-11-28', tipo: 'rapida', total: 9, itens: 1 }], [{ c: 'rx', i: 'feijao', q: 1, u: 'un' }]), ITENS, HOJE);
+    ok(hoje2.porItem.feijao.recente && hoje2.porItem.feijao.recente.dias === 6 && hoje2.porItem.feijao.recente.q === 1 && !hoje2.porItem.arroz.recente, 'avisa o que foi comprado há poucos dias numa compra rápida');
+    // Sem o tipo gravado (compras de antes): compra grande é a do mês, pequena é rápida.
+    const semTipo = junta(base, rap, li);
+    semTipo.compras = semTipo.compras.map(c => ({ ...c, tipo: undefined, itens: c.id[0] === 'c' ? 12 : 2 }));
+    const st = sugerir(semTipo, ITENS, HOJE);
+    ok(st.nMes === 8 && st.porItem.arroz.q === 4, 'sem tipo gravado: o tamanho da compra decide (12 linhas = do mês, 2 = rápida)', '    veio ' + st.nMes);
+    ok(SG.tipoDaCompra({ itens: 10 }, 20) === 'mes' && SG.tipoDaCompra({ itens: 9 }, 30) === 'rapida' && SG.tipoDaCompra({ itens: 7 }, 5) === 'rapida' && SG.tipoDaCompra({ tipo: 'rapida', itens: 50 }, 10) === 'rapida' && SG.tipoDaCompra({ tipo: 'mes', itens: 1 }, 10) === 'mes', 'tipoDaCompra: vale o gravado; sem ele, pelo menos 8 linhas e 40% do costume');
+
+    // Nota antiga que entra fora de ordem: o resultado não depende da ordem em que as compras foram guardadas.
+    const baralha = a => a.map((x, i) => [(i * 5 + 3) % 7 + i / 1000, x]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
+    const fora = { compras: baralha(h8.compras), itens: baralha(h8.itens) };
+    ok(fora.compras[0].id !== h8.compras[0].id && JSON.stringify(sugerir(fora, ITENS, HOJE)) === JSON.stringify(r), 'nota antiga fora de ordem: mesma sugestão');
+    // Subir a compra mais antiga por último (como vai acontecer com as notas dos outros meses).
+    const depois = { compras: monta(7).compras.concat(h8.compras.slice(0, 1)), itens: monta(7).itens.concat(h8.itens.filter(x => x.c === 'c0')) };
+    ok(JSON.stringify(sugerir(depois, ITENS, HOJE)) === JSON.stringify(r), 'a nota mais antiga subindo por último dá o mesmo que tudo em ordem');
+    // A mesma compra duas vezes na lista (mesmo id) conta uma vez só.
+    const dup = { compras: h8.compras.concat(h8.compras.slice(2, 5)), itens: h8.itens };
+    ok(JSON.stringify(sugerir(dup, ITENS, HOJE)) === JSON.stringify(r), 'compra repetida (mesmo id) conta uma vez só');
+    // Compra com data no futuro ou sem data fica de fora.
+    const ruim = junta(h8, [{ id: 'f1', data: '2027-01-10', tipo: 'mes', total: 1 }, { id: 'f2', data: '', tipo: 'mes', total: 1 }, null], [{ c: 'f1', i: 'arroz', q: 99, u: 'un' }, null]);
+    ok(JSON.stringify(sugerir(ruim, ITENS, HOJE)) === JSON.stringify(r), 'compra com data no futuro, sem data ou vazia é ignorada');
+  }
+
+  console.log('\nSugestão: ciclos');
+  {
+    // Compra do mês feita em dois mercados (3 dias depois): é a mesma compra do mês.
+    const dois = junta(h8, [{ id: 'm2', data: '2026-09-09', tipo: 'mes', total: 100, itens: 9 }], [{ c: 'm2', i: 'arroz', q: 2, u: 'un' }]);
+    const rd = sugerir(dois, ITENS, HOJE);
+    ok(rd.nMes === 8 && rd.intervalo === r.intervalo && rd.porItem.arroz.ultimas[1] === 7, 'duas compras do mês a 3 dias uma da outra contam como uma', '    veio ' + JSON.stringify({ m: rd.nMes, u: rd.porItem.arroz.ultimas }));
+    // Faltam as notas de julho e agosto: o intervalo comprido fica de fora, não vira "comprou pouco".
+    const furo = { compras: h8.compras.filter(c => c.id !== 'c3' && c.id !== 'c4'), itens: h8.itens.filter(x => x.c !== 'c3' && x.c !== 'c4') };
+    const rf = sugerir(furo, ITENS, HOJE);
+    ok(rf.nMes === 6 && rf.furos.length === 1 && rf.furos[0].de === '2026-06-07' && rf.furos[0].ate === '2026-09-06', 'mês sem nota no meio: o buraco é reconhecido', '    veio ' + JSON.stringify(rf.furos));
+    ok(rf.porItem.arroz.q === 4 && rf.porItem.arroz.n === 5, 'e o ciclo furado não entra na conta', '    veio ' + JSON.stringify(rf.porItem.arroz));
+    // Logo depois da compra do mês, o ciclo em andamento ainda não conta.
+    const cedo = sugerir(h8, ITENS, '2026-11-12');
+    ok(cedo.diasDesde === 4 && cedo.porItem.novidade.n === 0 && cedo.porItem.arroz.n === 7, '4 dias depois da compra do mês: o mês em andamento ainda não entra na conta', '    veio ' + JSON.stringify({ d: cedo.diasDesde, n: cedo.porItem.arroz.n }));
+    const c = SG.ciclos([{ id: 'a', data: '2026-01-01', tipo: 'mes' }, { id: 'b', data: '2026-01-31', tipo: 'mes' }, { id: 'x', data: '2026-01-15', tipo: 'rapida' }], '2026-02-10');
+    ok(c.ancoras.length === 2 && c.ciclos.length === 2 && c.T === 30 && c.ciclos[0].d === 30 && c.ciclos[1].aberto && c.ciclos[1].usa === false, 'ciclos(): âncoras, intervalo e ciclo em andamento');
+  }
+
+  console.log('\nSugestão: unidades');
+  {
+    ok(SG.converter(500, 'g', 'kg') === 0.5 && SG.converter(1.5, 'L', 'ml') === 1500 && SG.converter(1, 'dz', 'un') === 12 && SG.converter(2, 'kg', 'kg') === 2, 'converter: g↔kg, L↔ml, dz→un');
+    ok(SG.converter(2, 'un', 'kg', 'ARROZ TIPO 1 5KG') === 10 && SG.converter(3, 'un', 'L', 'OLEO SOJA 900ML') === 2.7 && SG.converter(2, 'un', 'kg', 'ARROZ') === null && SG.converter(1, 'kg', 'L') === null, 'converter: unidade vira peso só quando o nome do cupom diz o tamanho');
+    ok(SG.embalagem('LEITE INTEGRAL 1L', 'ml') === 1000 && SG.embalagem('CAFE 500 G', 'kg') === 0.5 && SG.embalagem('QUEIJO', 'kg') === null && SG.embalagem('REFRI 2L', 'kg') === null, 'embalagem: lê o tamanho escrito no nome');
+    ok(SG.arredondar(2.31, 'un') === 3 && SG.arredondar(2.29, 'un') === 2 && SG.arredondar(1.3, 'kg', true) === 1.5 && SG.arredondar(1.2, 'kg', true) === 1 && SG.arredondar(250, 'g') === 300, 'arredondar: pelo passo da unidade');
+    ok(SG.mediana([3, 1, 2]) === 2 && SG.mediana([1, 2, 3, 4]) === 2.5 && SG.medianaPond([1, 5, 9], [1, 1, 5]) === 9 && SG.dias('2026-01-31', '2026-03-01') === 29, 'mediana, mediana com pesos e dias');
+    // Queijo: a lista está em kg; a nota traz ora em kg, ora "2 un" com o tamanho no nome.
+    const q1 = { compras: h8.compras, itens: h8.itens.concat(h8.compras.map((c, k) => ({ c: c.id, i: 'queijo', q: k % 2 ? 2 : 1, u: k % 2 ? 'un' : 'kg', o: 'QUEIJO MUSSARELA 500G' }))) };
+    const rq = sugerir(q1, ITENS, HOJE).porItem.queijo;
+    ok(!rq.unMista && rq.tipo === 'igual' && rq.ultimas.every(v => v === 1), 'nota em "un" com o tamanho no nome é convertida para kg (2 × 500 g = 1 kg)', '    veio ' + JSON.stringify(rq));
+    const q2 = { compras: h8.compras, itens: h8.itens.concat(h8.compras.map(c => ({ c: c.id, i: 'queijo', q: 3, u: 'un', o: 'QUEIJO MUSSARELA' }))) };
+    const rm = sugerir(q2, ITENS, HOJE).porItem.queijo;
+    ok(rm.unMista && !rm.muda && rm.q === 1 && rm.vezes === 6, 'nota em unidade que não dá para somar: conta a presença e não sugere quantidade', '    veio ' + JSON.stringify(rm));
+  }
+
+  console.log('\nSugestão: perecível reposto em compra rápida');
+  {
+    // Tomate: só entrou em 1 das 8 compras do mês, mas a casa compra 1 kg em 3 compras rápidas todo mês.
+    const base = monta(8, { ...SERIE, tomate: [null, null, null, null, null, null, null, 1] });
+    const rap = [], li = [];
+    DATAS.forEach((d, k) => [12, 18, 25].forEach(dia => {
+      const idc = 'q' + k + '_' + dia;
+      rap.push({ id: idc, data: d.slice(0, 8) + dia, tipo: 'rapida', total: 8, itens: 1 });
+      li.push({ c: idc, i: 'tomate', q: 1, u: 'kg' });
+    }));
+    const rp = sugerir(junta(base, rap, li), ITENS, HOJE), T = rp.porItem.tomate;
+    ok(T.tipo === 'igual' && T.q === 1 && !T.muda && T.nivel !== 'alta' && T.classe !== 'sempre', 'item que a casa compra toda semana em compra rápida não vira "talvez não precise"', '    veio ' + JSON.stringify(T));
+    ok(/compras rápidas/.test(T.motivo) && !/Quase nunca/.test(T.motivo) && !rp.lista.some(S => S.id === 'tomate'), 'e a explicação diz que ele entra nas compras rápidas', '    veio ' + T.motivo);
+    // Perecível que não tem reposição e sumiu das compras do mês continua podendo sair.
+    const some = sugerir(monta(8, { ...SERIE, tomate: [1, null, null, null, null, null, null, null] }), ITENS, HOJE).porItem.tomate;
+    ok(some.tipo === 'pular' && some.classe === 'raro' && some.nivel === 'media', 'perecível sem reposição que quase nunca entra: aí sim "talvez não precise"', '    veio ' + JSON.stringify(some));
+  }
+
+  console.log('\nSugestão: item que oscila');
+  {
+    const IT2 = [item('fj', 3), item('oleo', 2), item('leite', 2), item('sal', 3)];
+    const mk = (n, serie) => {
+      const compras = [], itens = [];
+      for (let k = 8 - n; k < 8; k++) {
+        compras.push({ id: 'c' + k, data: DATAS[k], tipo: 'mes', total: 100, itens: 10 });
+        Object.keys(serie).forEach(i => { if (serie[i][k] != null) itens.push({ c: 'c' + k, i, q: serie[i][k], u: 'un' }); });
+      }
+      return { compras, itens };
+    };
+    const S2 = { fj: [2, 4, 2, 4, 2, 4, 2, 4], oleo: [2, 3, 2, 2, 3, 3, 2, 3], leite: [2, 2, 3, 3, 3, 3, 3, 3], sal: [1, 1, 1, 1, 1, 1, 1, 1] };
+    // Depois do mês de 4 (8 compras) e depois do mês de 2 (as 7 primeiras, vistas um mês antes).
+    const par = sugerir(mk(8, S2), IT2, HOJE).porItem;
+    const h7 = mk(8, S2); h7.compras = h7.compras.slice(0, 7); h7.itens = h7.itens.filter(x => x.c !== 'c7');
+    const impar = sugerir(h7, IT2, '2026-11-06').porItem;
+    ok(par.fj.tipo === 'igual' && par.fj.q === 3 && impar.fj.tipo === 'igual' && impar.fj.q === 3, 'quem alterna 2 e 4 (costume 3) não recebe sugestão em nenhum dos dois meses', '    veio ' + JSON.stringify([par.fj.q, par.fj.tipo, impar.fj.q, impar.fj.tipo]));
+    ok(par.fj.nivel !== 'alta' && impar.fj.nivel !== 'alta', 'e a confiança de um item que oscila não é alta', '    veio ' + par.fj.nivel + ' / ' + impar.fj.nivel);
+    ok(par.oleo.tipo === 'igual' && par.oleo.q === 2 && impar.oleo.tipo === 'igual', 'ora 2, ora 3 (costume 2): o costume já está dentro do que a casa leva', '    veio ' + JSON.stringify(par.oleo));
+    ok(par.leite.tipo === 'mais' && par.leite.q === 3 && par.leite.muda, 'mudou de verdade (6 meses levando 3, costume 2): sugere 3', '    veio ' + JSON.stringify(par.leite));
+    // Sempre 1 com costume 3: a sugestão vai só até 2 e a explicação diz por quê.
+    const s6 = sugerir(mk(6, S2), IT2, HOJE).porItem.sal;
+    ok(s6.tipo === 'menos' && s6.q === 2 && /levaram 1, 1, 1 e 1\./.test(s6.motivo) && /muda aos poucos: por enquanto sugere 2\./.test(s6.motivo), 'sugestão a meio caminho (levou sempre 1, costume 3, sugere 2) vem com a explicação', '    veio ' + JSON.stringify(s6));
+    ok(!/aos poucos/.test(r.porItem.arroz.motivo), 'quando a sugestão já é o que foi levado, a explicação não fala em "aos poucos"', '    veio ' + r.porItem.arroz.motivo);
+    // 300 casas levando 2 ou 3 ao acaso: quase nunca o app deve propor mudar com confiança alta.
+    let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    let mudou = 0, alta = 0, total = 0;
+    for (let c = 0; c < 300; c++) {
+      const s = { oleo: DATAS.map(() => (rnd() < 0.5 ? 2 : 3)) };
+      const o = sugerir(mk(8, s), IT2, HOJE).porItem.oleo;
+      total++; if (o.muda) { mudou++; if (o.nivel === 'alta') alta++; }
+    }
+    ok(mudou / total < 0.25 && alta / total < 0.1, 'item ao acaso entre 2 e 3: o app raramente propõe mudar, e quase nunca com confiança alta', '    mudou ' + mudou + ', alta ' + alta + ' de ' + total);
+  }
+
+  console.log('\nSugestão: embalagens do cupom');
+  {
+    ok(SG.porEmbalagem('OVOS BRANCOS C/12') === 12 && SG.porEmbalagem('OVOS BCO BDJ 30 UN') === 30 && SG.porEmbalagem('OVOS VERMELHOS DZ') === 12 && SG.porEmbalagem('AGUA MIN 500ML FD 12') === 12 && SG.porEmbalagem('BISC RECH COM 12G') === null && SG.porEmbalagem('CAFE 500G') === null, 'porEmbalagem: C/12, 30 UN, DZ, FD 12; "COM 12G" e "500G" não são contagem');
+    ok(SG.embalagem('CERV LATA 350ML C/12', 'L') === 4.2 && SG.embalagem('IOG GREGO 4X100G', 'kg') === 0.4 && SG.embalagem('FEIJAO 1KG TP1 PCT 10KG', 'kg') === 10 && SG.embalagem('LEITE UHT 1L C/12', 'L') === 12 && SG.embalagem('MIX 1KG 300G', 'kg') === null, 'embalagem: multiplica pela contagem; dois tamanhos só valem quando um é o fardo do outro');
+    ok(SG.converter(2, 'un', 'dz', 'OVOS BRANCOS C/12') === 2 && SG.converter(2, 'un', 'dz', 'OVOS BRANCOS') === null && SG.converter(1, 'cx', 'L', 'CERV LATA 350ML C/12') === 4.2, 'converter: bandeja com 12 = 1 dúzia; sem a contagem no nome não converte; caixa de latas vira litros');
+    ok(SG.converter(3, 'un', 'pct', 'CAFE PILAO 500G') === 3 && SG.converter(2, 'un', 'cx', 'SABAO PO') === 2 && SG.converter(2, 'pct', 'un', 'BISCOITO') === 2 && SG.converter(1, 'cx', 'un', 'CERV C/12') === null && SG.converter(1.35, 'kg', 'un', 'BANANA') === null, 'converter: un, pct e cx valem uma pela outra; caixa "C/12" para item em un e kg para un não convertem');
+    const IT3 = [item('ovo', 2, 'dz'), item('cerv', 4, 'L', 'Bebidas'), item('cafe2', 2, 'pct'), item('sab', 1, 'cx', 'Limpeza'), item('ban', 12, 'un', 'Frutas')];
+    const li = [];
+    h8.compras.forEach(c => li.push(
+      { c: c.id, i: 'ovo', q: 2, u: 'un', o: 'OVOS BRANCOS C/12' }, { c: c.id, i: 'cerv', q: 1, u: 'cx', o: 'CERV LATA 350ML C/12' },
+      { c: c.id, i: 'cafe2', q: 3, u: 'un', o: 'CAFE PILAO 500G' }, { c: c.id, i: 'sab', q: 1, u: 'un', o: 'SABAO PO OMO' }, { c: c.id, i: 'ban', q: 1.35, u: 'kg', o: 'BANANA PRATA' }));
+    const P3 = sugerir({ compras: h8.compras, itens: li }, IT3, HOJE).porItem;
+    ok(P3.ovo.tipo === 'igual' && P3.ovo.ultimas.every(v => v === 2) && !P3.ovo.unMista, 'ovos em dz, cupom "C/12" 2 UN: conta 2 dúzias (não sugere reduzir)', '    veio ' + JSON.stringify(P3.ovo));
+    ok(P3.cerv.tipo === 'igual' && P3.cerv.ultimas.every(v => v === 4.2), 'cerveja em L, cupom 1 CX de 12 latas de 350 ml: conta 4,2 L', '    veio ' + JSON.stringify(P3.cerv));
+    ok(P3.cafe2.tipo === 'mais' && P3.cafe2.q === 3 && !P3.cafe2.unMista, 'café em pct, cupom em UN: 3 por mês vira sugestão de 3', '    veio ' + JSON.stringify(P3.cafe2));
+    ok(P3.sab.tipo === 'igual' && !P3.sab.unMista && P3.sab.nivel === 'alta', 'sabão em cx, cupom em UN: conta normalmente');
+    ok(P3.ban.unMista && !P3.ban.muda && /em kg e na lista ele está em un/.test(P3.ban.motivo), 'item em un com cupom em kg: sem sugestão, e a explicação diz as duas unidades', '    veio ' + P3.ban.motivo);
+  }
+
+  console.log('\nSugestão: ciclo em andamento comprido e data impossível');
+  {
+    // 5 compras do mês de 5 kg e depois 150 dias só de compras rápidas: o "último mês" não soma tudo.
+    const IT4 = [item('arroz', 5, 'kg')];
+    const ds = ['2026-03-07', '2026-04-06', '2026-05-06', '2026-06-05', '2026-07-05'];
+    const compras = ds.map((d, k) => ({ id: 'm' + k, data: d, tipo: 'mes', total: 100, itens: 10 }));
+    const itens = ds.map((d, k) => ({ c: 'm' + k, i: 'arroz', q: 5, u: 'kg' }));
+    ['2026-07-15', '2026-07-25', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20'].forEach((d, k) => {
+      compras.push({ id: 'q' + k, data: d, tipo: 'rapida', total: 30, itens: 1 }); itens.push({ c: 'q' + k, i: 'arroz', q: 5, u: 'kg' });
+    });
+    const ra = sugerir({ compras, itens }, IT4, HOJE), A = ra.porItem.arroz;
+    const cc = SG.ciclos(compras, HOJE);
+    ok(cc.ciclos[4].aberto && cc.ciclos[4].d === 152 && cc.ciclos[4].teto === 30 && cc.ciclos[0].teto === null, 'ciclo em andamento de 152 dias: ganha teto de um intervalo típico (30 dias)');
+    ok(JSON.stringify(A.ultimas) === '[5,5,5,15]', 'e o último "mês" soma só o que entrou nesses 30 dias (5 + 2 reposições), não os 5 meses', '    veio ' + JSON.stringify(A.ultimas));
+    // Data que não existe (só por edição manual da planilha): a compra é ignorada e nada vira NaN.
+    const ruim = junta(h8, [{ id: 'x1', data: '2025-06-99', tipo: 'mes', total: 1, itens: 9 }, { id: 'x2', data: '2026-02-30', tipo: 'mes', total: 1, itens: 9 }, { id: 'x3', data: '2026-13-01', tipo: 'mes', total: 1, itens: 9 }], [{ c: 'x1', i: 'arroz', q: 50, u: 'un' }]);
+    const rr = sugerir(ruim, ITENS, HOJE);
+    ok(JSON.stringify(rr) === JSON.stringify(r) && Number.isFinite(rr.intervalo) && rr.nMes === 8, 'compra com data impossível (2025-06-99, 30 de fevereiro) é ignorada: intervalo continua um número');
+  }
+
+  console.log('\nDatas com ano');
+  ok(UTIL.dataLonga('2026-05-18', '2026-12-04') === 'seg, 18 de maio' && UTIL.dataLonga('2025-12-18', '2026-12-04') === 'qui, 18 de dezembro de 2025', 'dataLonga: data de outro ano leva o ano', '    veio ' + UTIL.dataLonga('2025-12-18', '2026-12-04'));
+  ok(UTIL.dataCurta('2026-05-18', '2026-12-04') === '18/05' && UTIL.dataCurta('2025-12-18', '2026-12-04') === '18/12/2025', 'dataCurta: idem (18/12/2025)');
+
+  console.log('\nSugestão: servidor antigo');
+  ok(SG.servidorSugere({ hv: 0 }) === true && SG.servidorSugere({ hv: 7 }) === true, 'servidor novo (manda hv): sugestões ligadas');
+  ok(SG.servidorSugere({}) === false && SG.servidorSugere({ hv: null }) === false && SG.servidorSugere(null) === false, 'servidor antigo (sem hv): sugestões escondidas');
 }
 
 // O motor (app/js/store.js) de verdade, com o mínimo de navegador de mentira, contra o servidor local.
@@ -399,13 +689,31 @@ async function testesDoMotor() {
     ok(volta.aberta === true && volta.itens.find(i => i.id === outro[0].id).por === 'Bia' && volta.itens.find(i => i.id === outro[1].id).falta === true, 'e o servidor confirma a lista como estava');
     ok(infos.length > 0 && infos.every(i => !i.pegos.length && !i.faltas.length), 'fechar e desfazer não disparam "Bia pegou…" nem "Não tinha…"', '    veio ' + JSON.stringify(infos.map(i => [i.pegos.length, i.faltas.length])));
     larga();
+
+    // Versão do histórico: vem do servidor novo; estado de servidor antigo (sem 'hv') desliga as sugestões.
+    ok(typeof st.S.base.hv === 'number' && SG.servidorSugere(st.S.base), 'o motor guarda a versão do histórico (hv)');
+    st.substituirEstado({ ...st.S.base, v: st.S.base.v + 1000, hv: undefined });
+    ok(st.S.base.hv === null && !SG.servidorSugere(st.S.base) && st.S.base.itens.length > 0, 'estado de servidor antigo: hv fica null e o resto segue igual');
+    // Servidor publicado antes do app: o estado guardado pelo app antigo não tem 'hv' e a versão está em dia.
+    // O app novo, ao abrir, pede o estado inteiro uma vez e o 'hv' chega sem ninguém mexer na lista.
+    const vServ = (await api({ acao: 'ping', quem: 'Ana' })).v;
+    const guardado = JSON.parse(mem.get('mercado:estado'));
+    delete guardado.hv; guardado.v = vServ;
     st.sair();
+    mem.set('mercado:conexao', JSON.stringify({ u: '/api', k: 'dev' }));
+    mem.set('mercado:estado', JSON.stringify(guardado)); mem.set('mercado:fila', '[]');
+    const st2 = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'store.js')).href + '?abertura=2');
+    ok(st2.S.carregado && st2.S.base.hv === null && st2.S.base.v === vServ && st2.S.base.sabeModo === true, '(preparo: app novo abre com o estado guardado pelo app antigo, sem hv, na versão do servidor)');
+    st2.iniciar();
+    ok(await ate(() => st2.S.base.hv != null, 5000) && SG.servidorSugere(st2.S.base), 'o hv chega na primeira sincronia, sem ninguém mexer na lista');
+    st2.sair();
   } finally { globalThis.fetch = fetchReal; }
 }
 
 let servidor = null;
 try {
   servidor = await sobeServidor();
+  testesDaSugestao();
   await testes();
   await testesDoMotor();
 } catch (e) {

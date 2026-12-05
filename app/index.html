@@ -59,6 +59,7 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
   <div class="sub"><span class="dot busy" id="dot"></span><span id="syncTxt">Carregando…</span></div>
   <div class="sub pres" id="pres" hidden></div>
   <div id="pend"></div>
+  <div id="sugCard"></div>
   <div id="fechada" hidden></div>
   <div id="aberta">
     <div class="busca" id="busca">
@@ -132,6 +133,7 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
         <label class="f" id="iFaltaBox"><span>Não tinha no mercado<small>Fica riscado em laranja e aparece no resumo ao finalizar.</small></span><input type="checkbox" class="chave" id="iFalta"></label>
       </div>
     </div>
+    <div id="iSug" hidden></div>
     <div class="lbl">De costume</div>
     <div class="form">
       <div class="f"><span>Quantidade<small>O que vocês costumam comprar. Volta a ser essa depois de finalizar.</small></span>
@@ -165,6 +167,12 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
   <div class="grab"></div>
   <header><button class="navbtn" type="button" data-close>Cancelar</button><b>Cupom fiscal</b><button class="navbtn r" type="button" id="cOk" hidden>Salvar</button></header>
   <div class="content" id="cBody"></div>
+</section>
+
+<section class="sheet" id="sSug" aria-label="Sugestões de quantidade">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" data-close>Fechar</button><b>Sugestões</b><button class="navbtn r" type="button" id="sgOk" hidden>Usar</button></header>
+  <div class="content" id="sgBody"></div>
 </section>
 
 <section class="sheet" id="sCompra" aria-label="Compra">

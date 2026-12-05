@@ -1,13 +1,16 @@
 // Cupom fiscal (NFC-e): lê o QR ao vivo pela câmera, por foto ou por link colado,
 // busca os produtos na SEFAZ (pelo servidor da lista), deixa revisar e salva a compra no histórico.
 
-import { $, esc, brl, n2, dataLonga, toast, erro, vibrar, abrirFolha, fecharFolha, folhaAberta, carregarScript } from './util.js';
+import { $, esc, brl, n2, dataLonga, dataCurta, toast, erro, vibrar, abrirFolha, fecharFolha, folhaAberta, carregarScript } from './util.js';
+import { chaveVelha, chaveDaUrl } from './ops.js';
 import { chamar } from './api.js';
 import { S, enviar, sincronizar, substituirEstado, status } from './store.js';
 import { invalidarHistorico } from './ui-hist.js';
 import { ico } from './icones.js';
 
 let nota = null;          // cupom em revisão
+let deAgora = false;      // a pessoa disse que o cupom antigo é da compra de agora (volta ao fluxo normal)
+let tipoSel = '';         // cupom antigo: 'mes' | 'rapida'
 let passo = 0;            // muda a cada troca de tela; respostas atrasadas de uma tela antiga são ignoradas
 let ligado = false;
 
@@ -185,7 +188,7 @@ function inicio(msg, opc = {}) {
   $('cOk').hidden = true;
   const off = semRede();
   $('cBody').innerHTML = `
-    ${msg ? `<div class="warn ${opc.vermelho ? 'red' : opc.laranja ? 'laranja' : ''}" role="alert">${esc(msg)}</div>`
+    ${msg ? `<div class="warn ${opc.vermelho ? 'red' : opc.laranja ? 'laranja' : ''}" role="${opc.bom ? 'status' : 'alert'}">${esc(msg)}</div>`
       : off ? '<div class="warn laranja">Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão; o app pode guardar o link e importar depois.</div>'
       : '<p class="note" style="margin-top:4px">Leia o QR code do cupom. O app busca os produtos na SEFAZ, cruza com a lista e salva a compra no histórico com os preços exatos.</p>'}
     ${opc.guardar ? '<button type="button" class="big" id="cGuardar">Guardar para importar depois</button>' : ''}
@@ -277,11 +280,14 @@ async function lerQRdaFoto(file) {
 async function lerCupom(url, guardado) {
   url = String(url || '').trim();
   const jaGuardado = guardado || (S.estado.pendentes || []).some(p => p.url === url);
-  const extra = jaGuardado ? { descartar: url, repetir: url, guardado: true } : { guardar: url };
+  // Cupom de meses atrás não fica "guardado para depois" (o servidor também recusa): só dá para tentar ler de novo.
+  const velho = chaveVelha(chaveDaUrl(url));
+  const extra = jaGuardado ? { descartar: url, repetir: url, guardado: true } : velho ? { repetir: url } : { guardar: url };
   if (semRede()) {
     inicio(jaGuardado
       ? 'Sem internet agora. O cupom continua guardado; o app importa quando a conexão voltar.'
-      : 'Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão. Guarde o link e importe depois.',
+      : velho ? 'Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão. Leia este cupom de novo quando a conexão voltar.'
+        : 'Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão. Guarde o link e importe depois.',
     { laranja: true, ...extra });
     return;
   }
@@ -291,7 +297,9 @@ async function lerCupom(url, guardado) {
     const r = await chamar('lerCupom', { url }, { espera: 60000 });
     if (meu !== passo) return;
     if (!r.nota || !Array.isArray(r.nota.linhas)) throw new Error('O servidor da lista respondeu de um jeito inesperado.');
-    nota = r.nota;
+    nota = r.nota; deAgora = false;
+    // Tipo da compra: o da compra que o cupom vai substituir; sem ela, o palpite do servidor pelo tamanho da nota.
+    tipoSel = nota.substituir ? (nota.substituir.rapida ? 'rapida' : 'mes') : nota.tipo === 'mes' || nota.tipo === 'rapida' ? nota.tipo : 'mes';
     revisar();
   } catch (e) {
     if (meu !== passo) return;
@@ -303,8 +311,12 @@ async function lerCupom(url, guardado) {
     } else if (e.codigo === 'rede') {
       inicio(jaGuardado
         ? 'Sem internet agora. O cupom continua guardado; tente de novo quando a conexão voltar.'
-        : 'Sem internet agora. Guarde o link e importe quando a conexão voltar.',
+        : velho ? 'Sem internet agora. Leia este cupom de novo quando a conexão voltar.'
+          : 'Sem internet agora. Guarde o link e importe quando a conexão voltar.',
       { laranja: true, ...extra });
+    } else if (e.codigo === 'velho') {
+      // Cupom de meses atrás que a SEFAZ não devolveu: sem "guardar para depois".
+      inicio(e.message || 'A SEFAZ não devolveu esse cupom.', jaGuardado ? { vermelho: true, descartar: url, repetir: url, guardado: true } : { vermelho: true, repetir: url });
     } else {
       inicio((e && e.message) || 'Não consegui ler esse cupom.', { vermelho: true, ...extra });
     }
@@ -328,7 +340,22 @@ function etiqueta(li) {
 
 // Cupom de uma compra rápida (a que ele substitui, ou a que está aberta quando não substitui nenhuma): o servidor
 // atualiza só os preços e não mexe na quantidade de costume da lista do mês. A caixa fica desligada para dizer isso.
+// Cupom antigo (mais de 3 dias, pelo servidor) entra "só no histórico": a lista, as quantidades e os preços de agora
+// não mudam. Vale também quando ele substitui uma compra lançada pelo app (troca a compra no histórico e só).
+// Não vale quando a pessoa diz que é a compra de agora.
+const soHistorico = () => !!(nota && nota.antiga && !deAgora);
+const vaiSubstituir = () => { const cs = $('cSubst'); return !!(cs && cs.checked); };
+function ajustaModo() {
+  const h = soHistorico();
+  if ($('cPadraoBox')) $('cPadraoBox').hidden = h;
+  // Substituindo, o tipo (compra do mês ou rápida) já começa no da compra substituída; dá para mudar.
+  if ($('cHistTxt')) $('cHistTxt').textContent = vaiSubstituir()
+    ? 'Ele troca a compra lançada pelo app no histórico. A lista, as quantidades e os preços de agora não mudam.'
+    : 'Ele entra só no histórico: a lista, as quantidades e os preços de agora não mudam.';
+}
+
 function ajustaPadrao() {
+  ajustaModo();
   const cp = $('cPadrao'); if (!cp || !nota) return;
   const cs = $('cSubst'), est = S.estado;
   const rap = cs && cs.checked ? !!(nota.substituir && nota.substituir.rapida) : (est.aberta !== false && est.modo === 'rapida');
@@ -346,13 +373,21 @@ function revisar() {
   const casados = linhas.filter(l => l.itemId).length;
   let h = `<div class="card"><b style="font-size:18px">${esc(nota.mercado || 'Cupom fiscal')}</b><div class="note num" style="margin:4px 0 0">${esc(dataLonga(nota.data))} · ${linhas.length} ${linhas.length === 1 ? 'produto' : 'produtos'} · <b style="color:var(--fg)">${esc(brl(nota.total))}</b></div></div>`;
   if (nota.jaImportado) h += '<div class="warn red">Esse cupom já está no histórico.</div>';
+  else if (nota.parecida) h += '<div class="warn laranja">Já existe no histórico um cupom deste dia com o mesmo valor. Confira se não é o mesmo antes de salvar.</div>';
+  const hist = soHistorico();   // os produtos sem par começam em "Só no histórico"
+  if (hist) {
+    h += `<div id="cHist"><div class="warn">Cupom antigo, de ${esc(dataLonga(nota.data))}. <span id="cHistTxt"></span></div>
+      <div class="lbl">Que compra foi essa?</div>
+      <div class="seg" role="group" aria-label="Tipo da compra" id="cTipo"><button type="button" data-tp="mes" aria-pressed="${tipoSel === 'mes'}">Compra do mês</button><button type="button" data-tp="rapida" aria-pressed="${tipoSel === 'rapida'}">Compra rápida</button></div>
+      <p class="note">O app usa as compras do mês para aprender quanto a casa gasta. <button type="button" class="lk-mini" id="cAgora">Não é antigo: é a compra de agora</button></p></div>`;
+  }
   h += '<div class="form mt">';
-  if (nota.substituir) h += `<label class="check"><input type="checkbox" id="cSubst" checked><span>Substituir a compra de ${esc(dataLonga(nota.data))} lançada pelo app (${esc(brl(nota.substituir.total))}) pelos valores do cupom</span></label>`;
-  h += `<label class="check" style="${nota.substituir ? 'border-top:.5px solid var(--sep)' : ''}"><input type="checkbox" id="cPadrao" checked><span>Atualizar a lista com as quantidades do cupom<small id="cPadraoNota" style="display:block;color:var(--sec);font-size:13px;margin-top:2px"></small></span></label></div>`;
+  if (nota.substituir) h += `<label class="check"><input type="checkbox" id="cSubst" checked><span>Substituir a compra de ${esc(dataLonga(nota.substituir.data || nota.data))} lançada pelo app (${esc(brl(nota.substituir.total))}) pelos valores do cupom<small style="display:block;color:var(--sec);font-size:13px;margin-top:2px">Se for outra compra, desmarque: as duas ficam no histórico.</small></span></label>`;
+  h += `<label class="check" id="cPadraoBox" style="${nota.substituir ? 'border-top:.5px solid var(--sep)' : ''}"><input type="checkbox" id="cPadrao" checked><span>Atualizar a lista com as quantidades do cupom<small id="cPadraoNota" style="display:block;color:var(--sec);font-size:13px;margin-top:2px"></small></span></label></div>`;
   h += `<p class="note">${casados} de ${linhas.length} produtos já batem com a lista. Nos outros, escolha o item certo, ponha como item novo ou deixe só no histórico.</p><div class="lbl">Produtos</div><div class="group">`;
   linhas.forEach((l, ix) => {
     h += `<div class="linha" data-ix="${ix}"><div class="hd"><span class="cup">${esc(l.nomeCupom)}</span><span class="v num">${esc(n2(l.qtd))} × ${esc(brl(l.unit))}</span></div><span class="tag" data-tag></span>
-      <select data-f="alvo" aria-label="Item da lista"><option value="__novo" ${l.itemId ? '' : 'selected'}>+ Item novo na lista</option><option value="__so">Só no histórico</option>${opcoesItens(l.itemId)}</select>
+      <select data-f="alvo" aria-label="Item da lista"><option value="__novo" ${l.itemId || hist ? '' : 'selected'}>+ Item novo na lista</option><option value="__so" ${!l.itemId && hist ? 'selected' : ''}>Só no histórico</option>${opcoesItens(l.itemId)}</select>
       <div class="pair" data-novo><input class="in" data-f="nome" value="${esc(l.nomeNovo)}" aria-label="Nome do item novo" maxlength="60" autocomplete="off"><select data-f="secao" aria-label="Seção">${est.secoes.map(s => `<option ${s === l.secao ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div></div>`;
   });
   h += `</div><button type="button" class="big" id="cSalvar" ${nota.jaImportado ? 'disabled' : ''}>Salvar no histórico</button>`;
@@ -361,6 +396,12 @@ function revisar() {
   $('cBody').querySelectorAll('.linha').forEach(etiqueta);
   ajustaPadrao();
   if ($('cSubst')) $('cSubst').onchange = ajustaPadrao;
+  if ($('cTipo')) $('cTipo').onclick = e => {
+    const b = e.target.closest('[data-tp]'); if (!b) return;
+    tipoSel = b.dataset.tp;
+    $('cTipo').querySelectorAll('[data-tp]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  };
+  if ($('cAgora')) $('cAgora').onclick = () => { deAgora = true; revisar(); };
   $('cSalvar').onclick = salvarCupom;
   const c = $('cBody').closest('.content'); if (c) c.scrollTop = 0;
 }
@@ -376,7 +417,10 @@ async function salvarCupom() {
     else { d.acao = 'item'; d.itemId = v; }
     return d;
   });
-  const opc = { substituirId: $('cSubst') && $('cSubst').checked ? n.substituir.id : '', atualizarPadrao: $('cPadrao').checked };
+  const soHist = soHistorico();
+  const opc = { substituirId: $('cSubst') && $('cSubst').checked ? n.substituir.id : '', atualizarPadrao: !soHist && $('cPadrao').checked };
+  // Só para o servidor que entende (o que mandou 'antiga'): cupom antigo entra só no histórico, com o tipo escolhido.
+  if ('antiga' in n) { opc.soHistorico = soHist; if (soHist) opc.tipo = tipoSel; }
   const env = { chave: n.chave, data: n.data, mercado: n.mercado, total: n.total, url: n.url };
   // Guarda o que a pessoa escolheu para devolver a tela igual se o salvamento falhar.
   n.linhas.forEach((l, ix) => {
@@ -391,6 +435,14 @@ async function salvarCupom() {
     const r = await chamar('confirmarCupom', { nota: env, decisoes, opc }, { espera: 90000 });
     invalidarHistorico();
     if (r.estado) substituirEstado(r.estado); else sincronizar();
+    if (soHist) {
+      // Cupom antigo: a folha fica aberta para subir o próximo em seguida. O aviso vai na própria folha; o toast
+      // (que cobriria o campo de colar o próximo link) só aparece se a folha já foi fechada.
+      const dm = dataCurta(n.data);
+      if (meu === passo && folhaAberta() === 'sCupom') inicio(`Cupom de ${dm} guardado no histórico. Se tiver outro, é só ler em seguida.`, { bom: true });
+      else toast(`Cupom de ${dm} guardado no histórico.`);
+      return;
+    }
     if (meu === passo && folhaAberta() === 'sCupom') fecharFolha();
     toast('Compra do cupom salva no histórico.');
   } catch (e) {
@@ -427,7 +479,7 @@ function ligar() {
 export function abrirCupom(url) {
   ligar();
   pararCamera();
-  nota = null;
+  nota = null; deAgora = false;
   $('cOk').hidden = true;
   $('cBody').textContent = '';
   abrirFolha('sCupom');

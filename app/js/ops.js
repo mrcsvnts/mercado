@@ -4,11 +4,19 @@
 
 const num = v => { const n = Number(v); return isNaN(n) ? 0 : n; };
 const r2 = v => Math.round(v * 100) / 100;
-const chaveDaUrl = url => { const m = String(url).match(/[?&]p=(\d{44})/) || String(url).match(/(\d{44})/); return m ? m[1] : ''; };
+export const chaveDaUrl = url => { const m = String(url).match(/[?&]p=(\d{44})/) || String(url).match(/(\d{44})/); return m ? m[1] : ''; };
 // Iguais a texto_ e erroDoLink_ no Codigo.gs.
 const texto = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+]+\s*/, '').slice(0, max).trim();
 const linkSefaz = url => { const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i); return !!m && /(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1]); };
 const hoje = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+// Igual a chaveVelha_ no Codigo.gs: a chave do cupom traz o ano e o mês (AAMM); velha = de pelo menos 2 meses atrás.
+// Cupom assim não fica guardado "para importar depois".
+export function chaveVelha(ch) {
+  ch = String(ch || '');
+  if (!/^\d{44}$/.test(ch)) return false;
+  const h = hoje();
+  return (Number(h.slice(0, 4)) * 12 + Number(h.slice(5, 7))) - ((2000 + Number(ch.slice(2, 4))) * 12 + Number(ch.slice(4, 6))) >= 2;
+}
 // Mesma lista (e mesma ordem) de SECOES no Codigo.gs.
 const SECOES_PADRAO = ['Mercearia', 'Molhos e enlatados', 'Doces e sobremesas', 'Padaria e biscoitos',
   'Laticínios e frios', 'Carnes, aves e peixes', 'Verduras e legumes', 'Frutas', 'Congelados',
@@ -165,9 +173,10 @@ export function aplicarOp(est, op, quem) {
       break;
     }
     case 'excluirCompra': break;   // só muda o histórico, que é lido do servidor
+    case 'tipoCompra': break;      // idem: compra do mês ou compra rápida fica no histórico
     case 'guardarCupom': {
       const url = String(op.url || '').trim(), ch = chaveDaUrl(url), l = s.pendentes || [];
-      if (url && linkSefaz(url) && !l.some(p => p.url === url || (ch && p.chave === ch))) s.pendentes = l.concat([{ url, chave: ch, em: hoje() }]);
+      if (url && linkSefaz(url) && !chaveVelha(ch) && !l.some(p => p.url === url || (ch && p.chave === ch))) s.pendentes = l.concat([{ url, chave: ch, em: hoje() }]);
       break;
     }
     case 'descartarPendente': {

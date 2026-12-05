@@ -19,9 +19,12 @@ const NCOL = CAB_API.length;
 const I = {}; CAB_API.forEach((k, i) => I[k] = i);           // índice (base 0) de cada campo na linha lida
 let QUEM_API = '';                                           // nome de quem chamou pela API (vazio no app antigo)
 const ABA_COMPRAS = 'Compras';
-const CAB_COMPRAS = ['id', 'data', 'mercado', 'total', 'itens', 'por', 'origem', 'chave', 'criadoEm'];
+// 'tipo' = 'mes' | 'rapida' (vazio nas compras antigas: o app decide pelo tamanho da compra).
+// 'hist' = true no cupom antigo que entrou "só no histórico" (não vira a "última compra" da tela inicial).
+const CAB_COMPRAS = ['id', 'data', 'mercado', 'total', 'itens', 'por', 'origem', 'chave', 'criadoEm', 'tipo', 'hist'];
 const ABA_CI = 'CompraItens';
-const CAB_CI = ['compraId', 'data', 'itemId', 'nome', 'secao', 'qtd', 'un', 'unit', 'total'];
+// 'orig' = nome do produto como veio no cupom (traz o tamanho da embalagem e deixa religar o que ficou "só no histórico").
+const CAB_CI = ['compraId', 'data', 'itemId', 'nome', 'secao', 'qtd', 'un', 'unit', 'total', 'orig'];
 const ABA_APELIDOS = 'Apelidos';
 const CAB_APELIDOS = ['nomeCupom', 'itemId'];
 const UNIDADES = ['un', 'kg', 'g', 'L', 'ml', 'pct', 'cx', 'dz'];
@@ -167,9 +170,55 @@ function num_(v) { const n = Number(v); return isNaN(n) ? 0 : n; }
 function hoje_() { return Utilities.formatDate(new Date(), 'America/Recife', 'yyyy-MM-dd'); }
 function dataTxt_(v) { return v instanceof Date ? Utilities.formatDate(v, 'America/Recife', 'yyyy-MM-dd') : String(v || '').slice(0, 10); }
 
+// Lê até 'ncol' colunas. Aba que ainda não tem as colunas mais novas devolve as que faltam vazias.
 function linhas_(nome, ncol) {
   const s = aba_(nome);
-  return s && s.getLastRow() > 1 ? s.getRange(2, 1, s.getLastRow() - 1, ncol).getValues() : [];
+  if (!s || s.getLastRow() < 2) return [];
+  const tem = Math.min(ncol, s.getMaxColumns());
+  const v = s.getRange(2, 1, s.getLastRow() - 1, tem).getValues();
+  if (tem < ncol) v.forEach(r => { while (r.length < ncol) r.push(''); });
+  return v;
+}
+
+function garanteColunas_(sh, n) {
+  const falta = n - sh.getMaxColumns();
+  if (falta > 0) sh.insertColumnsAfter(sh.getMaxColumns(), falta);
+}
+
+// Dias de 'a' até 'b' (datas 'aaaa-mm-dd').
+function diasEntre_(a, b) {
+  return Math.round((Date.parse(String(b) + 'T00:00:00Z') - Date.parse(String(a) + 'T00:00:00Z')) / 86400000);
+}
+
+// Versão do HISTÓRICO (Property 'histV'): só sobe quando Compras/CompraItens mudam. Vai no estado como 'hv';
+// o app busca o histórico de novo (e refaz as sugestões de quantidade) só quando ela muda.
+// Quem muda o histórico só ANOTA (bumpHist_); a Property sobe depois do flush da planilha (efetivaHist_), para ninguém
+// ler "versão nova" com a planilha ainda antiga. Uma execução sobe a versão no máximo uma vez.
+let HIST_MUDOU = false;
+function bumpHist_() { HIST_MUDOU = true; }
+function efetivaHist_() {
+  if (!HIST_MUDOU) return;
+  HIST_MUDOU = false;
+  const p = PropertiesService.getScriptProperties();
+  p.setProperty('histV', String(Number(p.getProperty('histV') || 0) + 1));
+}
+
+// A "última compra" da tela inicial: a última linha da aba que não é cupom antigo guardado só no histórico.
+function ultimaCompra_(comp) {
+  for (let i = comp.length - 1; i >= 0; i--) if (comp[i][0] !== '' && comp[i][0] != null && !(comp[i][10] === true || comp[i][10] === 'TRUE')) return comp[i];
+  return null;
+}
+
+// Tipo gravado de uma compra ('mes' | 'rapida' | ''). Compras de antes da coluna 'tipo': vale a Property comprasRapidas.
+function tipoDaLinha_(r, rapidas) {
+  if (r[9] === 'mes' || r[9] === 'rapida') return r[9];
+  return (rapidas || comprasRapidas_()).indexOf(String(r[0])) >= 0 ? 'rapida' : '';
+}
+
+// Palpite para compra sem tipo: compra do mês é a grande. Mesma regra de tipoDaCompra em app/js/sugestao.js.
+function palpiteTipo_(nLinhas) {
+  const nCostume = linhas_(ABA, CAB.length).filter(r => r[0] && num_(r[3]) > 0).length;
+  return nLinhas >= Math.max(8, 0.4 * nCostume) ? 'mes' : 'rapida';
 }
 
 function linhaDe_(sh, id) {
@@ -183,7 +232,10 @@ function comTrava_(fn) {
   const lock = LockService.getScriptLock(); lock.waitLock(15000);
   let r;
   // flush antes de subir a versão e de soltar a trava: quem entrar depois já lê a planilha gravada.
-  try { r = fn(); SpreadsheetApp.flush(); bump_(); } finally { lock.releaseLock(); }
+  try {
+    try { r = fn(); SpreadsheetApp.flush(); } finally { efetivaHist_(); }
+    bump_();
+  } finally { lock.releaseLock(); }
   return r === undefined ? estado() : r;
 }
 
@@ -198,7 +250,7 @@ function estado() {
   }));
   itens.sort((a, b) => a.ordem - b.ordem);
   const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
-  const u = comp.length ? comp[comp.length - 1] : null;
+  const u = ultimaCompra_(comp);
   return {
     itens: itens, versao: versao(), secoes: SECOES, unidades: UNIDADES, eu: quem_(),
     ultima: u ? { data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] } : null,
@@ -322,13 +374,14 @@ function finalizar(info) {
     const data = /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje_();
     const ci = itens.map(r => {
       const q = r[5] === '' ? num_(r[3]) : num_(r[5]); const unit = r[10] === '' ? '' : num_(r[10]);
-      return [id, data, r[0], r[2], r[1], q, r[4] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100];
+      return [id, data, r[0], r[2], r[1], q, r[4] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100, ''];
     });
     const soma = ci.reduce((s, r) => s + (r[8] === '' ? 0 : r[8]), 0);
     const total = info.total === '' || info.total == null ? soma : num_(info.total);
-    aba_(ABA_CI).getRange(aba_(ABA_CI).getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
-    anexaCompra_([id, data, String(info.mercado || '').trim(), Math.round(total * 100) / 100, ci.length, quem_(), 'app', '', new Date()]);
+    anexaCI_(ci);
+    anexaCompra_([id, data, String(info.mercado || '').trim(), Math.round(total * 100) / 100, ci.length, quem_(), 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes']);
     if (modoRapida_()) anotaCompraRapida_(id);
+    bumpHist_();
     reiniciar_();
     fecharLista_();
   });
@@ -338,23 +391,34 @@ function finalizar(info) {
 
 function historico() {
   prepara_();
+  // A versão é lida ANTES dos dados: se o outro celular mudar o histórico no meio da leitura, a resposta sai com a
+  // versão antiga e o app busca de novo (o contrário deixaria a cópia velha marcada como em dia).
+  const hv = Number(PropertiesService.getScriptProperties().getProperty('histV') || 0);
   const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(r => r[0]).map(r => ({
     id: String(r[0]), data: dataTxt_(r[1]), mercado: String(r[2] || ''), total: num_(r[3]),
     itens: num_(r[4]), por: r[5] || '', origem: r[6] || 'app',
   }));
-  const itens = linhas_(ABA_CI, CAB_CI.length).filter(r => r[0]).map(r => ({
-    c: String(r[0]), d: dataTxt_(r[1]), i: String(r[2] || ''), n: String(r[3]), s: r[4] || 'Outros',
-    q: num_(r[5]), u: r[6] || 'un', p: r[7] === '' ? null : num_(r[7]), t: r[8] === '' ? null : num_(r[8]),
-  }));
+  const itens = linhas_(ABA_CI, CAB_CI.length).filter(r => r[0]).map(r => {
+    const x = {
+      c: String(r[0]), d: dataTxt_(r[1]), i: String(r[2] || ''), n: String(r[3]), s: r[4] || 'Outros',
+      q: num_(r[5]), u: r[6] || 'un', p: r[7] === '' ? null : num_(r[7]), t: r[8] === '' ? null : num_(r[8]),
+    };
+    if (r[9] !== '' && r[9] != null) x.o = String(r[9]);   // nome no cupom (campo opcional)
+    return x;
+  });
   compras.sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : 0);
-  return { compras: compras, itens: itens };
+  // Campos a mais (o app em cache ignora): o tipo de cada compra que tem tipo gravado e a versão do histórico.
+  const rapidas = comprasRapidas_(); const tipos = {};
+  linhas_(ABA_COMPRAS, CAB_COMPRAS.length).forEach(r => { if (!r[0]) return; const t = tipoDaLinha_(r, rapidas); if (t) tipos[String(r[0])] = t; });
+  return { compras: compras, itens: itens, tipos: tipos, hv: hv };
 }
 
 function excluirCompra_(id) {
   const comp = aba_(ABA_COMPRAS); const l = linhaDe_(comp, id); if (l) comp.deleteRow(l);
-  const ci = aba_(ABA_CI); const n = ci.getLastRow() - 1; if (n < 1) return;
+  const ci = aba_(ABA_CI); const n = ci.getLastRow() - 1; if (n < 1) { bumpHist_(); return; }
   const ids = ci.getRange(2, 1, n, 1).getValues();
   for (let i = n - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) ci.deleteRow(i + 2);
+  bumpHist_();
 }
 
 function excluirCompra(id) { comTrava_(() => { excluirCompra_(id); }); return historico(); }
@@ -481,14 +545,43 @@ function lerCupom(url) {
   prepara_();
   let nota;
   try { nota = baixarNota_(url); }
-  catch (e) { if (e.pendente) guardarCupom(url); throw e; }
+  catch (e) {
+    // Cupom de meses atrás que a SEFAZ não devolve: não adianta guardar "para tentar depois" (erro 'velho').
+    if (!erroDoLink_(url) && chaveVelha_(chaveDaUrl_(url))) {
+      const v = new Error(e.pendente ? 'A SEFAZ não devolveu esse cupom. Ele é de meses atrás e pode não estar mais disponível para consulta.'
+        : 'Não consegui buscar esse cupom na SEFAZ agora. Ele é de meses atrás, então o app não guarda para depois: tente ler de novo mais tarde.');
+      v.velho = true; throw v;
+    }
+    if (e.pendente) guardarCupom(url);
+    throw e;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(nota.data) || nota.data > hoje_()) nota.data = hoje_();
   const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
   nota.jaImportado = compras.some(r => r[7] && String(r[7]) === nota.chave);
+  // Campos opcionais (o app em cache ignora). 'antiga': cupom de mais de 3 dias, que entra só no histórico
+  // (ver confirmarCupom; calculado mais abaixo, depois de cruzar os produtos com a lista).
+  // 'tipo': palpite de compra do mês ou rápida. 'parecida': já existe um cupom desse dia com o mesmo valor.
+  nota.tipo = palpiteTipo_(nota.linhas.length);
+  nota.parecida = !nota.jaImportado && compras.some(r => r[6] === 'cupom' && dataTxt_(r[1]) === nota.data && Math.abs(num_(r[3]) - nota.total) < 0.005);
   // Compra lançada pelo app no mesmo dia: o cupom pode substituir (valores exatos).
-  const mesmoDia = compras.filter(r => r[6] === 'app' && dataTxt_(r[1]) === nota.data);
-  nota.substituir = mesmoDia.length ? { id: String(mesmoDia[mesmoDia.length - 1][0]), total: num_(mesmoDia[mesmoDia.length - 1][3]), mercado: String(mesmoDia[mesmoDia.length - 1][2]) } : null;
+  // Sem nenhuma no mesmo dia, vale a de um dia vizinho (até 3 dias) com o valor quase igual: é a mesma ida ao mercado,
+  // finalizada no app com outra data. Sem isso as duas ficariam no histórico e o consumo contaria em dobro.
+  const doApp = compras.filter(r => r[6] === 'app');
+  const mesmoDia = doApp.filter(r => dataTxt_(r[1]) === nota.data);
+  let alvo = mesmoDia.length ? mesmoDia[mesmoDia.length - 1] : null;
+  if (!alvo) {
+    let melhor = null;
+    doApp.forEach(r => {
+      const dd = Math.abs(diasEntre_(dataTxt_(r[1]), nota.data)); const dv = Math.abs(num_(r[3]) - nota.total);
+      if (!(dd <= 3) || dv > Math.max(1, 0.05 * nota.total)) return;
+      if (!melhor || dd < melhor.dd || (dd === melhor.dd && dv < melhor.dv)) melhor = { r: r, dd: dd, dv: dv };
+    });
+    if (melhor) alvo = melhor.r;
+  }
+  // 'data' (campo opcional): o dia da compra a substituir, que pode não ser o do cupom.
+  nota.substituir = alvo ? { id: String(alvo[0]), total: num_(alvo[3]), mercado: String(alvo[2]), data: dataTxt_(alvo[1]) } : null;
   // Campo opcional (o app em cache ignora): a compra a substituir foi uma compra rápida.
-  if (nota.substituir && comprasRapidas_().indexOf(nota.substituir.id) >= 0) nota.substituir.rapida = true;
+  if (alvo && tipoDaLinha_(alvo) === 'rapida') nota.substituir.rapida = true;
   const itens = estado().itens;
   const ids = {}; itens.forEach(i => ids[i.id] = true);
   const ap = apelidos_();
@@ -504,59 +597,141 @@ function lerCupom(url) {
     l.nomeNovo = nomeBonito_(l.nomeCupom);
     l.unApp = unidadeCupom_(l.un);
   });
+  const noCupom = {}; nota.linhas.forEach(l => { if (l.itemId) noCupom[l.itemId] = true; });
+  nota.antiga = antiga_(nota.data) && !cupomDaCompraAberta_(nota.data, noCupom);
   nota.url = url;
   return nota;
 }
 
+// Cupom de mais de 3 dias é "antigo".
+function antiga_(data) { return diasEntre_(data, hoje_()) > 3; }
+
+// O cupom (com mais de 3 dias) é da compra que ainda está aberta na lista? Sim quando algum item pego está no cupom e
+// a nota é dos dias em que os itens foram pegos (um dia de folga para cada lado). É a compra de sábado cujo cupom só
+// foi lido na quinta: não é "cupom antigo", é a compra de agora. noCupom: {idDoItem: true}.
+function cupomDaCompraAberta_(data, noCupom) {
+  if (PropertiesService.getScriptProperties().getProperty('lista') === 'fechada') return false;
+  const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && verdade_(r[6]));
+  if (!pegos.length || !pegos.some(r => noCupom[String(r[0])])) return false;
+  const dias = pegos.map(r => {
+    const q = r[8]; const d = q instanceof Date ? q : (q ? new Date(isNaN(Number(q)) ? q : Number(q)) : null);
+    return d && !isNaN(d.getTime()) ? dataTxt_(d) : '';
+  }).filter(String).sort();
+  if (!dias.length) return false;
+  return diasEntre_(data, dias[0]) <= 1 && diasEntre_(dias[dias.length - 1], data) <= 1;
+}
+
+// A chave de 44 dígitos traz o ano e o mês da nota (posições 3 a 6: AAMM). Velha = de pelo menos 2 meses atrás.
+function chaveVelha_(ch) {
+  if (!/^\d{44}$/.test(String(ch || ''))) return false;
+  const h = hoje_();
+  return (Number(h.slice(0, 4)) * 12 + Number(h.slice(5, 7))) - ((2000 + Number(ch.slice(2, 4))) * 12 + Number(ch.slice(4, 6))) >= 2;
+}
+
+// O app aprendeu que o produto 'k' do cupom é o item 'id': as linhas do histórico desse mesmo produto que tinham
+// ficado "só no histórico" (sem item) passam a contar para o item. porCupom: nome do cupom normalizado → id.
+// porNome: o mesmo para as linhas de antes da coluna 'orig', que só guardaram o nome arrumado.
+function religaOrfaos_(porCupom, porNome) {
+  const sh = aba_(ABA_CI); const n = sh.getLastRow() - 1; if (n < 1) return;
+  const v = linhas_(ABA_CI, CAB_CI.length); let mudou = false;
+  const col = v.map(r => {
+    if (!r[0] || String(r[2] || '') !== '') return [r[2]];
+    const id = r[9] !== '' && r[9] != null ? porCupom[normaliza_(r[9])] : porNome[normaliza_(r[3])];
+    if (!id) return [r[2]];
+    mudou = true; return [id];
+  });
+  if (mudou) sh.getRange(2, 3, col.length, 1).setValues(col);
+}
+
+function anexaCI_(ci) {
+  if (!ci.length) return;
+  const sci = aba_(ABA_CI); garanteColunas_(sci, CAB_CI.length);
+  const l = sci.getLastRow() + 1; garanteLinhas_(sci, l + ci.length - 1);
+  sci.getRange(l, 1, ci.length, CAB_CI.length).setValues(ci);
+}
+
 // Passo 2: grava a compra do cupom no histórico.
 // decisoes: [{nomeCupom, acao:'item'|'novo'|'so', itemId, nome, secao, qtd, un, unit, total}]
-// opc: {substituirId, atualizarPadrao}
+// opc: {substituirId, atualizarPadrao, soHistorico, tipo}
 // Compra rápida: o cupom de uma compra rápida (a que ele substitui, ou a que está aberta quando não substitui nenhuma)
 // atualiza só os preços. A quantidade de costume da lista do mês não muda, e item novo nasce com costume 0.
 // A lista: o cupom que substitui uma compra já lançada não mexe na lista (ela é de outra compra); sem substituir,
 // ele encerra a compra aberta com itens pegos. Numa compra rápida, só se algum item pego está no cupom.
+// Só histórico (cupom antigo): a compra entra com a data da nota e NADA da lista de agora muda: não encerra a lista,
+// não mexe em quantidade nem em quantidade de costume, não troca preço que já existe (só preenche o que estava vazio),
+// item novo nasce fora da lista do mês (costume 0) e a compra não vira a "última compra" (a não ser que substitua a
+// compra que já era a última). Vale quando o app pede (opc.soHistorico) ou, se ele não diz nada (app em cache), quando
+// a nota tem mais de 3 dias e não é da compra aberta (cupomDaCompraAberta_). Vale também para a nota antiga que
+// SUBSTITUI uma compra lançada pelo app: troca a compra no histórico e não reescreve a lista de agora.
+// opc.tipo ('mes' | 'rapida') diz o que foi a compra; sem ele: herda da compra substituída, ou vale o palpite pelo tamanho.
+let ULTIMO_CUPOM = null;   // o que o último confirmarCupom decidiu (a API usa para a atividade)
 function confirmarCupom(nota, decisoes, opc) {
-  opc = opc || {};
+  opc = opc || {}; nota = nota || {}; decisoes = Array.isArray(decisoes) ? decisoes : [];
   return comTrava_(() => {
     const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
-    if (nota.chave && compras.some(r => String(r[7]) === nota.chave)) throw new Error('Esse cupom já foi importado.');
+    const chave = String(nota.chave || '');
+    let data = /^\d{4}-\d{2}-\d{2}$/.test(String(nota.data || '')) ? String(nota.data) : hoje_();
+    if (data > hoje_()) data = hoje_();
+    if (chave && compras.some(r => String(r[7]) === chave)) throw new Error('Esse cupom já foi importado.');
+    // Sem chave não dá para conferir pela chave: recusa o cupom igual (mesmo dia, mesmo mercado, mesmo valor).
+    if (!chave && compras.some(r => r[6] === 'cupom' && dataTxt_(r[1]) === data && String(r[2]) === String(nota.mercado || '') && Math.abs(num_(r[3]) - num_(nota.total)) < 0.005)) {
+      throw new Error('Esse cupom já foi importado.');
+    }
+    const noCupom = {}; decisoes.forEach(d => { if (d && d.acao === 'item' && d.itemId) noCupom[String(d.itemId)] = true; });
+    const soHist = opc.soHistorico != null ? opc.soHistorico === true : (antiga_(data) && !cupomDaCompraAberta_(data, noCupom));
+    const rapidas = comprasRapidas_();
+    const subst = opc.substituirId ? compras.filter(r => String(r[0]) === String(opc.substituirId))[0] : null;
+    const ult = ultimaCompra_(compras);
+    const eraUltima = !!(subst && ult && String(ult[0]) === String(subst[0]));
+    const tipoSubst = subst ? tipoDaLinha_(subst, rapidas) : '';
     if (opc.substituirId) excluirCompra_(opc.substituirId);
     const sh = aba_(ABA); const ap = aba_(ABA_APELIDOS); const apMap = apelidos_();
-    const cid = novoId_(); const data = nota.data || hoje_();
+    const cid = novoId_();
     const ordens = linhas_(ABA, CAB.length).map(r => num_(r[9])); let ord = ordens.length ? Math.max.apply(null, ordens) : 0;
     const rap = modoRapida_();   // compra rápida aberta: o que o cupom cria ou atualiza não entra nela
-    const semPadrao = opc.substituirId ? comprasRapidas_().indexOf(String(opc.substituirId)) >= 0 : rap;
-    const ci = [];
+    const semPadrao = opc.substituirId ? tipoSubst === 'rapida' : rap;
+    // Se a compra ainda estava aberta na lista, o cupom a encerra (ver as regras acima da função).
+    const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE'));
+    let encerra = pegos.length > 0 && !opc.substituirId && !soHist;
+    if (encerra && rap) encerra = pegos.some(r => noCupom[String(r[0])]);
+    const ci = []; const apNovos = []; const porCupom = {}; const porNome = {};
     decisoes.forEach(d => {
       let id = d.itemId || ''; let nome = d.nome || nomeBonito_(d.nomeCupom); let secao = d.secao;
       const un = UNIDADES.indexOf(d.un) >= 0 ? d.un : 'un';
       if (d.acao === 'novo') {
         id = novoId_();
-        const pad = semPadrao ? 0 : (un === 'un' ? Math.max(1, Math.round(d.qtd)) : 1);
+        const pad = semPadrao || soHist ? 0 : (un === 'un' ? Math.max(1, Math.round(d.qtd)) : 1);
         sh.appendRow([id, SECOES.indexOf(secao) >= 0 ? secao : 'Outros', nome, pad, un, rap ? 0 : pad, false, '', '', ++ord, d.unit]);
       } else if (d.acao === 'item') {
         const l = linhaDe_(sh, id);
         if (l) {
           const r = sh.getRange(l, 1, 1, CAB.length).getValues()[0];
           nome = r[2]; secao = r[1];
-          sh.getRange(l, C.preco).setValue(d.unit);
-          if (opc.atualizarPadrao && !semPadrao) sh.getRange(l, C.padrao, 1, 3).setValues([[d.qtd, un, rap ? (r[5] === '' ? 0 : r[5]) : d.qtd]]);
+          if (!soHist || r[10] === '' || r[10] == null) sh.getRange(l, C.preco).setValue(d.unit);
+          if (opc.atualizarPadrao && !semPadrao && !soHist) sh.getRange(l, C.padrao, 1, 3).setValues([[d.qtd, un, rap ? (r[5] === '' ? 0 : r[5]) : d.qtd]]);
         }
       } else { id = ''; secao = d.secao || adivinhaSecao_(d.nomeCupom); }
-      if (id) { const k = normaliza_(d.nomeCupom); if (apMap[k] !== id) { ap.appendRow([k, id]); apMap[k] = id; } }
-      ci.push([cid, data, id, nome, secao || 'Outros', d.qtd, un, d.unit, d.total]);
+      if (id) {
+        const k = normaliza_(d.nomeCupom);
+        if (apMap[k] !== id) { apNovos.push([k, id]); apMap[k] = id; porCupom[k] = id; porNome[normaliza_(nomeBonito_(d.nomeCupom))] = id; }
+      }
+      ci.push([cid, data, id, nome, secao || 'Outros', d.qtd, un, d.unit, d.total, texto_(d.nomeCupom, 80)]);
     });
-    if (ci.length) aba_(ABA_CI).getRange(aba_(ABA_CI).getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
-    anexaCompra_([cid, data, nota.mercado || '', nota.total, ci.length, quem_(), 'cupom', String(nota.chave || ''), new Date()]);
-    removerPendente_(nota.url);
-    // Se a compra ainda estava aberta na lista, o cupom a encerra (ver as regras acima da função).
-    const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE'));
-    let encerra = pegos.length > 0 && !opc.substituirId;
-    if (encerra && rap) {
-      const noCupom = {}; decisoes.forEach(d => { if (d.acao === 'item' && d.itemId) noCupom[String(d.itemId)] = true; });
-      encerra = pegos.some(r => noCupom[String(r[0])]);
+    if (apNovos.length) {
+      const l = ap.getLastRow() + 1; garanteLinhas_(ap, l + apNovos.length - 1);
+      ap.getRange(l, 1, apNovos.length, 2).setValues(apNovos);
+      religaOrfaos_(porCupom, porNome);
     }
+    anexaCI_(ci);
+    const tipo = (opc.tipo === 'mes' || opc.tipo === 'rapida') ? opc.tipo
+      : opc.substituirId ? (tipoSubst || 'mes')
+        : soHist ? palpiteTipo_(ci.length) : rap ? 'rapida' : encerra ? 'mes' : palpiteTipo_(ci.length);
+    anexaCompra_([cid, data, nota.mercado || '', nota.total, ci.length, quem_(), 'cupom', chave, new Date(), tipo, soHist && !eraUltima ? true : '']);
+    if (tipo === 'rapida' && opc.substituirId) anotaCompraRapida_(cid);
+    removerPendente_(nota.url);
     if (encerra) { reiniciar_(); fecharLista_(); }
+    bumpHist_();
+    ULTIMO_CUPOM = { soHist: soHist, tipo: tipo };
   });
 }
 
@@ -564,7 +739,9 @@ function confirmarCupom(nota, decisoes, opc) {
 function verificarPendentes() {
   const l = pendentes_(); const agora = Date.now(); let mudou = false;
   l.forEach(p => {
-    if (p.pronto || (p.checado && agora - p.checado < 20 * 60 * 1000)) return;
+    // Mais de 3 dias esperando: para de tentar sozinho ('velho'; o app oferece tentar de novo ou desistir).
+    if (!p.pronto && !p.velho && p.em && diasEntre_(p.em, hoje_()) > 3) { p.velho = true; mudou = true; }
+    if (p.pronto || p.velho || (p.checado && agora - p.checado < 20 * 60 * 1000)) return;
     p.checado = agora; mudou = true;
     try { baixarNota_(p.url); p.pronto = true; } catch (e) {}
   });
@@ -581,6 +758,8 @@ function guardarCupom(url) {
   const ruim = erroDoLink_(url);
   if (ruim) throw new Error(ruim);
   const l = pendentes_(); const ch = chaveDaUrl_(url);
+  // Cupom de meses atrás não fica na espera (a SEFAZ não vai "liberar depois"): é ler de novo na hora.
+  if (chaveVelha_(ch)) throw new Error('Esse cupom é de meses atrás: o app não guarda para depois. Tente ler de novo.');
   if (!l.some(p => p.url === url || (ch && p.chave === ch))) l.push({ url: url, chave: ch, em: hoje_() });
   PropertiesService.getScriptProperties().setProperty('pendentes', JSON.stringify(l)); bump_();
   return estado();
@@ -607,7 +786,9 @@ function conferir() {
 // O app manda POST com um JSON em texto:
 //   { k:'<chave>', quem:'<nome>', acao:'sync'|'ping'|'historico'|'lerCupom'|'confirmarCupom'|'verificarPendentes',
 //     v:<versão que o app tem>, ops:[...] }
-// e recebe sempre JSON: { ok:true, v, ... } ou { ok:false, codigo:'chave'|'erro'|'pendente', erro:'...' }.
+// 'historico' devolve também 'tipos' ({idDaCompra: 'mes'|'rapida'}) e 'hv' (versão do histórico), que o app usa
+// para sugerir quantidades (app/js/sugestao.js). O estado do sync leva o mesmo 'hv'.
+// e recebe sempre JSON: { ok:true, v, ... } ou { ok:false, codigo:'chave'|'erro'|'pendente'|'velho', erro:'...' }.
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
@@ -643,7 +824,7 @@ function texto_(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ')
 // As colunas do app novo já existem na aba Itens?
 function temApi_() {
   const v = PropertiesService.getScriptProperties().getProperty('esquemaApi');
-  return v === '1' || v === ESQ_API;
+  return v === '1' || v === '2' || v === ESQ_API;
 }
 
 function garanteLinhas_(sh, ate) {
@@ -655,7 +836,8 @@ function garanteLinhas_(sh, ate) {
 // transforma a chave de 44 dígitos em número (perde os dígitos) e "já foi importado" nunca funciona.
 function anexaCompra_(linha) {
   const sc = aba_(ABA_COMPRAS); const l = sc.getLastRow() + 1;
-  garanteLinhas_(sc, l);
+  linha = linha.slice(); while (linha.length < CAB_COMPRAS.length) linha.push('');
+  garanteLinhas_(sc, l); garanteColunas_(sc, CAB_COMPRAS.length);
   [1, 3, 6, 8].forEach(c => sc.getRange(l, c).setNumberFormat('@'));
   sc.getRange(l, 1, 1, CAB_COMPRAS.length).setValues([linha]);
 }
@@ -674,13 +856,15 @@ function api_(req) {
   if (acao === 'historico') {
     preparaApi_();
     const h = historico();
-    return { ok: true, v: versao(), compras: h.compras, itens: h.itens };
+    return { ok: true, v: versao(), compras: h.compras, itens: h.itens, tipos: h.tipos, hv: h.hv };
   }
   if (acao === 'lerCupom') {
     preparaApi_();
     try { return { ok: true, v: versao(), nota: lerCupom(String(req.url || '')) }; }
     catch (err) {
       if (err && err.pendente) return { ok: false, codigo: 'pendente', erro: err.message, v: versao() };
+      // 'velho': cupom de meses atrás que a SEFAZ não devolveu. O app não oferece guardar para depois.
+      if (err && err.velho) return { ok: false, codigo: 'velho', erro: err.message, v: versao() };
       throw err;
     }
   }
@@ -688,7 +872,8 @@ function api_(req) {
     preparaApi_();
     const nota = req.nota || {};
     confirmarCupom(nota, Array.isArray(req.decisoes) ? req.decisoes : [], req.opc || {});
-    atividade_([{ q: QUEM_API, t: 'finalizou', n: String(nota.mercado || '').slice(0, 40), em: Date.now() }]);
+    // Cupom antigo (só histórico) não é "finalizou a compra": o outro celular vê "guardou um cupom antigo".
+    atividade_([{ q: QUEM_API, t: ULTIMO_CUPOM && ULTIMO_CUPOM.soHist ? 'importou' : 'finalizou', n: String(nota.mercado || '').slice(0, 40), em: Date.now() }]);
     const est = estadoApi_();
     return { ok: true, v: est.v, estado: est };
   }
@@ -704,8 +889,9 @@ function api_(req) {
 // ---------- Estrutura (colunas novas) ----------
 
 // Acrescenta 'obs' e 'falta' no fim da aba Itens e põe as colunas de texto livre em formato texto.
-// Roda uma vez só por versão do esquema ('1' = só as colunas; '2' = também os formatos de texto).
-const ESQ_API = '2';
+// Roda uma vez só por versão do esquema ('1' = só as colunas; '2' = também os formatos de texto;
+// '3' = colunas 'tipo' e 'hist' na aba Compras e 'orig' na aba CompraItens, todas no fim).
+const ESQ_API = '3';
 function preparaApi_() {
   prepara_();
   const p = PropertiesService.getScriptProperties();
@@ -721,7 +907,20 @@ function preparaApi_() {
     // Os ids agora também nascem no celular: guardados como texto, para a planilha
     // não transformar "00123456" ou "12e45678" em número. O mesmo vale para o texto livre
     // (nome, quem pegou, observação, mercado, chave do cupom): "1/2" viraria data, "5,50" número, "=x" fórmula.
-    textoPuro_(ABA, COLS_TEXTO.map(c => c + 1)); textoPuro_(ABA_COMPRAS, [1, 3, 6, 8]); textoPuro_(ABA_CI, [1, 3, 4]); textoPuro_(ABA_APELIDOS, [2]);
+    // Colunas novas no fim de Compras e CompraItens (o app antigo lê só as primeiras). As compras rápidas que só
+    // estavam anotadas na Property comprasRapidas ganham o tipo na coluna; as outras ficam sem tipo (o app decide).
+    const sc = aba_(ABA_COMPRAS); const sci = aba_(ABA_CI);
+    if (sc && sci) {
+      garanteColunas_(sc, CAB_COMPRAS.length); garanteColunas_(sci, CAB_CI.length);
+      sc.getRange(1, 1, 1, CAB_COMPRAS.length).setValues([CAB_COMPRAS]);
+      sci.getRange(1, 1, 1, CAB_CI.length).setValues([CAB_CI]);
+      const rapidas = comprasRapidas_(); const nc = sc.getLastRow() - 1;
+      if (nc > 0 && rapidas.length) {
+        const col = sc.getRange(2, 1, nc, CAB_COMPRAS.length).getValues().map(r => [r[9] || (rapidas.indexOf(String(r[0])) >= 0 ? 'rapida' : '')]);
+        sc.getRange(2, 10, nc, 1).setValues(col);
+      }
+    }
+    textoPuro_(ABA, COLS_TEXTO.map(c => c + 1)); textoPuro_(ABA_COMPRAS, [1, 3, 6, 8]); textoPuro_(ABA_CI, [1, 3, 4, 10]); textoPuro_(ABA_APELIDOS, [2]);
     p.setProperty('esquemaApi', ESQ_API);
     SpreadsheetApp.flush();
     bump_();
@@ -775,8 +974,10 @@ function estadoApi_(linhas, pres, vFixo) {
   const itens = (linhas || linhas_(ABA, NCOL)).filter(temId_).map(itemApi_);
   itens.sort((a, b) => a.ordem - b.ordem);
   const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(temId_);
-  const u = comp.length ? comp[comp.length - 1] : null;
+  const u = ultimaCompra_(comp);
   return {
+    // 'hv' = versão do histórico (ver bumpHist_). O app que recebe 'hv' sabe que este servidor entrega o tipo das compras.
+    hv: Number(p.histV || 0),
     v: vFixo || Number(p.versao || 0), itens: itens, secoes: secoesOrdem_(p.secoesOrdem), unidades: UNIDADES, pistas: PISTAS,
     aberta: p.lista ? p.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego)),
     // 'rapida' = compra rápida (só o que foi posto nela; o resto fica com qtd 0). App antigo em cache ignora o campo.
@@ -862,6 +1063,7 @@ function apiSync_(req, props) {
       // Efetiva a escrita ANTES de subir a versão e de soltar a trava: sem isso a próxima execução
       // (o outro celular) pode ler a aba antiga e regravar por cima.
       SpreadsheetApp.flush();
+      efetivaHist_();
       p.setProperty('opsVistas', vistos.slice(-300).join(','));
       atividade_(x.ativ);
       vNovo = bump_();
@@ -1106,23 +1308,32 @@ function aplicaOp_(op, x) {
       const data = /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje_();
       const ci = itens.map(l => {
         const q = l[I.qtd] === '' ? num_(l[I.padrao]) : num_(l[I.qtd]); const unit = l[I.preco] === '' || l[I.preco] == null ? '' : num_(l[I.preco]);
-        return [cid, data, l[I.id], l[I.nome], l[I.secao], q, l[I.un] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100];
+        return [cid, data, l[I.id], l[I.nome], l[I.secao], q, l[I.un] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100, ''];
       });
       const soma = ci.reduce((s, l) => s + (l[8] === '' ? 0 : l[8]), 0);
       const total = info.total === '' || info.total == null ? soma : num_(info.total);
       const mercado = String(info.mercado || '').trim().slice(0, 60);
-      const sci = aba_(ABA_CI);
-      sci.getRange(sci.getLastRow() + 1, 1, ci.length, CAB_CI.length).setValues(ci);
-      anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date()]);
+      anexaCI_(ci);
+      anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes']);
       if (modoRapida_()) anotaCompraRapida_(cid);
+      bumpHist_();
       reiniciaMem_(t); fecharLista_();
       ativ('finalizou', mercado);
       return;
     }
     case 'excluirCompra': if (op.compra) excluirCompra_(String(op.compra)); return;
+    // tipoCompra {compra, tipo:'mes'|'rapida'}: corrige, no histórico, se a compra foi a do mês ou uma compra rápida.
+    case 'tipoCompra': {
+      const tp = op.tipo === 'mes' || op.tipo === 'rapida' ? op.tipo : ''; if (!tp || !op.compra) return;
+      const sc = aba_(ABA_COMPRAS); const l = linhaDe_(sc, String(op.compra)); if (!l) return;
+      garanteColunas_(sc, CAB_COMPRAS.length);
+      sc.getRange(l, 10).setValue(tp); bumpHist_();
+      return;
+    }
     case 'guardarCupom': {
       const url = String(op.url || '').trim(); if (!url || erroDoLink_(url)) return;   // só link da SEFAZ-PE fica guardado
       const l = pendentes_(); const ch = chaveDaUrl_(url);
+      if (chaveVelha_(ch)) return;                                                     // cupom de meses atrás não fica na espera
       if (!l.some(p => p.url === url || (ch && p.chave === ch))) l.push({ url: url, chave: ch, em: hoje_() });
       P.setProperty('pendentes', JSON.stringify(l));
       return;

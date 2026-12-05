@@ -18,6 +18,8 @@ function normaliza(e) {
   e = e || {};
   return {
     v: Number(e.v) || 0,
+    // Versão do histórico. null = servidor ainda antigo (não manda 'hv'): o app esconde as sugestões de quantidade.
+    hv: e.hv == null || isNaN(Number(e.hv)) ? null : Number(e.hv),
     itens: (e.itens || []).filter(i => i && i.id).map(i => ({
       id: String(i.id), secao: i.secao || 'Outros', nome: String(i.nome || ''), padrao: Number(i.padrao) || 0, un: i.un || 'un',
       qtd: Number(i.qtd) || 0, pego: i.pego === true, por: i.por || '', quando: i.quando || null, ordem: Number(i.ordem) || 0,
@@ -55,9 +57,10 @@ const ouvintes = new Set();
 
 ctx.quem = () => euNome;
 // Estado guardado por uma versão anterior do app (ou vindo de um servidor ainda antigo): pede o estado inteiro
-// uma vez por abertura, para descobrir se o servidor já conhece a compra rápida.
+// uma vez por abertura, para descobrir se o servidor já conhece a compra rápida e a versão do histórico ('hv').
+// Sem isso, com o servidor atualizado antes do app, o 'hv' só chegaria quando alguém mexesse na lista.
 let pediuTudo = false;
-ctx.v = () => (carregado && !base.sabeModo && !pediuTudo ? -1 : base.v);
+ctx.v = () => (carregado && (!base.sabeModo || base.hv == null) && !pediuTudo ? -1 : base.v);
 
 function avisar(info) { ouvintes.forEach(fn => { try { fn(info); } catch (e) { console.error(e); } }); }
 

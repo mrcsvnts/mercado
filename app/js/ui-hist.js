@@ -5,13 +5,22 @@
 import { $, esc, brl, qtxt, ic, dataLonga, normal, toast, pedir, abrirFolha, fecharFolha, MESES, SEM, SEC_IC } from './util.js';
 import { chamar, conexao } from './api.js';
 import { S, enviar } from './store.js';
+import { tipoDaCompra } from './sugestao.js';
 
 const K_HIST = 'mercado:hist';
 
-let H = null;             // {de, v, compras, itens, fora:[ids excluídos aqui]}
+let H = null;             // {de, v, hv, compras, itens, fora:[ids excluídos aqui]}
 let sujo = false;         // alguém avisou que os dados mudaram
 let carregando = false;
 let falhou = '';          // mensagem da última tentativa que não deu certo
+let tentouEm = 0;         // quando foi a última busca (para não insistir a cada desenho da lista)
+let seguidas = 0;         // buscas emendadas uma na outra (limite, para nunca virar laço)
+let tDepois = 0;          // nova tentativa já marcada por atualizarHistorico
+// Tipo que a pessoa acabou de escolher para uma compra ({id: {t, em}}): vale por cima de uma resposta do servidor
+// pedida antes da troca chegar lá.
+const meusTipos = {};
+const VALE_MEU = 120000;
+const ouvintes = new Set();
 let elH = null, elR = null;
 let mesSel = '', prodSel = '';
 const ligados = new WeakSet();
@@ -27,17 +36,25 @@ function marca() {
 
 const numOuNulo = v => v === '' || v == null || isNaN(Number(v)) ? null : Number(v);
 
+const tipoOk = t => (t === 'mes' || t === 'rapida' ? t : '');
+
+// 'tipos' ({id: 'mes'|'rapida'}) vem à parte na resposta do servidor novo; na cópia guardada já está em cada compra.
 function arruma(r, fora) {
-  const f = new Set(fora || []);
+  const f = new Set(fora || []), tipos = r.tipos && typeof r.tipos === 'object' ? r.tipos : {};
   const compras = (r.compras || []).filter(c => c && c.id != null && !f.has(String(c.id))).map(c => ({
     id: String(c.id), data: String(c.data || '').slice(0, 10), mercado: String(c.mercado || '').trim(), total: Number(c.total) || 0,
     itens: Number(c.itens) || 0, por: String(c.por || ''), origem: c.origem === 'cupom' ? 'cupom' : 'app',
+    tipo: tipoOk(c.tipo) || tipoOk(tipos[c.id]),
   })).filter(c => /^\d{4}-\d{2}-\d{2}$/.test(c.data));
   const ids = new Set(compras.map(c => c.id));
-  const itens = (r.itens || []).filter(i => i && ids.has(String(i.c))).map(i => ({
-    c: String(i.c), d: String(i.d || '').slice(0, 10), i: String(i.i || ''), n: String(i.n || ''), s: String(i.s || 'Outros'),
-    q: Number(i.q) || 0, u: String(i.u || 'un'), p: numOuNulo(i.p), t: numOuNulo(i.t),
-  }));
+  const itens = (r.itens || []).filter(i => i && ids.has(String(i.c))).map(i => {
+    const x = {
+      c: String(i.c), d: String(i.d || '').slice(0, 10), i: String(i.i || ''), n: String(i.n || ''), s: String(i.s || 'Outros'),
+      q: Number(i.q) || 0, u: String(i.u || 'un'), p: numOuNulo(i.p), t: numOuNulo(i.t),
+    };
+    if (i.o) x.o = String(i.o);     // nome do produto no cupom (traz o tamanho da embalagem)
+    return x;
+  });
   compras.sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : 0);
   return { compras, itens };
 }
@@ -47,25 +64,30 @@ function lerGuardado() {
     const g = JSON.parse(localStorage.getItem(K_HIST) || 'null');
     if (!g || g.de !== marca() || !Array.isArray(g.compras) || !Array.isArray(g.itens)) return null;
     const fora = Array.isArray(g.fora) ? g.fora.map(String) : [];
-    return { de: g.de, v: g.v, fora, ...arruma(g, fora) };
+    return { de: g.de, v: g.v, hv: g.hv == null ? null : Number(g.hv), fora, ...arruma(g, fora) };
   } catch (_) { return null; }
 }
 function guardar() {
   try { if (H) localStorage.setItem(K_HIST, JSON.stringify(H)); else localStorage.removeItem(K_HIST); } catch (_) {}
 }
 
-const velho = () => sujo || !H || H.v !== S.base.v;
+// Com servidor novo, a cópia só envelhece quando a versão do HISTÓRICO ('hv') sobe; com o antigo, a cada mudança na lista.
+const velho = () => sujo || !H || (S.base.hv != null ? (H.hv == null || H.hv < S.base.hv) : H.v !== S.base.v);
 
 async function carregar() {
   if (carregando) return;
-  carregando = true; falhou = '';
+  carregando = true; falhou = ''; tentouEm = Date.now();
   const v = S.base.v, de = marca();
   sujo = false;
   try {
     const r = await chamar('historico', {}, { espera: 45000 });
     if (de !== marca()) return;
     const fora = H && H.de === de ? H.fora : [];
-    H = { de, v, fora, ...arruma(r, fora) };
+    H = { de, v, hv: r.hv == null ? null : Number(r.hv), fora, ...arruma(r, fora) };
+    H.compras.forEach(c => {
+      const m = meusTipos[c.id]; if (!m) return;
+      if (c.tipo === m.t || Date.now() - m.em > VALE_MEU) delete meusTipos[c.id]; else c.tipo = m.t;
+    });
     guardar();
   } catch (e) {
     sujo = true;
@@ -74,8 +96,9 @@ async function carregar() {
     carregando = false;
   }
   desenhar();
-  // Mudou de novo enquanto buscava (ex.: compra finalizada): busca outra vez.
-  if (!falhou && sujo) carregar();
+  ouvintes.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
+  // Mudou de novo enquanto buscava (ex.: compra finalizada, ou a versão do histórico subiu no meio): busca outra vez.
+  if (!falhou && velho() && seguidas < 3) { seguidas++; carregar(); } else seguidas = 0;
 }
 
 function preparar(el) {
@@ -116,7 +139,7 @@ function renderHist() {
   elH.innerHTML = avisoVelho() + Object.keys(g).sort().reverse().map(k =>
     `<div class="mes-h"><b>${esc(nomeMes(k))}</b><span class="num">${esc(brl(g[k].reduce((s, x) => s + x.total, 0)))}</span></div><div class="group">${g[k].map(x => {
       const [y, m, d] = x.data.split('-').map(Number); const dt = new Date(y, m - 1, d);
-      return `<div class="hrow" data-c="${esc(x.id)}" role="button" tabindex="0"><div class="dia"><b>${d}</b><small>${SEM[dt.getDay()]}</small></div><span class="txt"><span class="nm">${esc(x.mercado || 'Compra')}</span><small>${x.itens} ${x.itens === 1 ? 'item' : 'itens'} · ${origemTxt(x.origem)}${x.por ? ' · ' + esc(x.por) : ''}</small></span><span class="tot num">${esc(brl(x.total))}</span></div>`;
+      return `<div class="hrow" data-c="${esc(x.id)}" role="button" tabindex="0"><div class="dia"><b>${d}</b><small>${SEM[dt.getDay()]}</small></div><span class="txt"><span class="nm">${esc(x.mercado || 'Compra')}</span><small>${x.itens} ${x.itens === 1 ? 'item' : 'itens'} · ${origemTxt(x.origem)}${x.tipo === 'rapida' ? ' · compra rápida' : ''}${x.por ? ' · ' + esc(x.por) : ''}</small></span><span class="tot num">${esc(brl(x.total))}</span></div>`;
     }).join('')}</div>`).join('');
 }
 
@@ -125,10 +148,22 @@ function abrirCompra(id) {
   const c = H.compras.find(x => x.id === id); if (!c) return;
   const its = H.itens.filter(i => i.c === id); const g = {}; its.forEach(i => (g[i.s] = g[i.s] || []).push(i));
   const soma = its.reduce((s, i) => s + (i.t || 0), 0);
+  const tp = c.tipo || tipoDaCompra(c, S.estado.itens.filter(i => i.padrao > 0).length);
   $('dTit').textContent = dataLonga(c.data);
   $('dBody').innerHTML = `<div class="card"><div class="note" style="margin:0">${esc(c.mercado || 'Compra')} · ${origemTxt(c.origem)}${c.por ? ' · ' + esc(c.por) : ''}</div><b class="num" style="font-size:30px;display:block;margin-top:2px">${esc(brl(c.total))}</b><div class="note num" style="margin:2px 0 0">${its.length} ${its.length === 1 ? 'item' : 'itens'}${soma && Math.abs(soma - c.total) > 0.05 ? ' · soma dos itens ' + esc(brl(soma)) : ''}</div></div>` +
     Object.keys(g).map(s => `<div class="sec-h">${ic(s)}<span>${esc(s)}</span><small class="num">${esc(brl(g[s].reduce((a, i) => a + (i.t || 0), 0)))}</small></div><div class="group">${g[s].map(i => `<div class="irow"><span class="txt"><span class="nm">${esc(i.n)}</span><small class="num">${esc(qtxt(i.q, i.u))}${i.p ? ' × ' + esc(brl(i.p)) : ''}</small></span><span class="tot num">${i.t != null ? esc(brl(i.t)) : '—'}</span></div>`).join('')}</div>`).join('') +
+    // Compra do mês ou compra rápida: é o que a sugestão de quantidade usa para contar os meses. Dá para corrigir aqui.
+    (S.base.hv != null ? `<div class="lbl">Que compra foi essa?</div><div class="seg" role="group" aria-label="Tipo da compra" id="dTipo"><button type="button" data-tp="mes" aria-pressed="${tp === 'mes'}">Compra do mês</button><button type="button" data-tp="rapida" aria-pressed="${tp === 'rapida'}">Compra rápida</button></div><p class="note">O app usa as compras do mês para aprender quanto a casa gasta. A compra rápida conta como reposição.</p>` : '') +
     '<button type="button" class="big red" id="dDel">Excluir esta compra</button>';
+  if ($('dTipo')) $('dTipo').onclick = e => {
+    const b = e.target.closest('[data-tp]'); if (!b || b.getAttribute('aria-pressed') === 'true') return;
+    c.tipo = b.dataset.tp; meusTipos[id] = { t: c.tipo, em: Date.now() }; guardar();
+    enviar({ t: 'tipoCompra', compra: id, tipo: c.tipo });
+    $('dTipo').querySelectorAll('[data-tp]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    desenhar();
+    ouvintes.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
+    toast(c.tipo === 'mes' ? 'Marcada como compra do mês.' : 'Marcada como compra rápida.');
+  };
   $('dDel').onclick = () => pedir('Excluir compra?', 'Ela sai do histórico e dos relatórios.', 'Excluir', () => excluir(id), true);
   abrirFolha('sCompra');
 }
@@ -144,6 +179,7 @@ function excluir(id) {
     guardar();
   }
   desenhar();
+  ouvintes.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
   toast('Compra excluída.');
 }
 
@@ -310,3 +346,28 @@ export function montarRelatorios(el) {
 
 // Os dados mudaram (compra finalizada, cupom importado, compra excluída): busca de novo na próxima montagem.
 export function invalidarHistorico() { sujo = true; }
+
+// A cópia do histórico guardada neste aparelho (ou null). É o que a sugestão de quantidade usa, mesmo sem internet.
+export function historicoGuardado() {
+  if (!H) H = lerGuardado();
+  if (H && H.de !== marca()) H = null;
+  return H;
+}
+
+// Busca o histórico por trás se a cópia envelheceu, sem precisar abrir a aba Histórico.
+// Depois de uma falha (sem internet), só tenta de novo passado um minuto.
+// Cedo demais para buscar de novo: deixa marcado para quando o prazo passar (senão a cópia ficaria velha até a
+// próxima novidade vinda do servidor).
+export function atualizarHistorico() {
+  historicoGuardado();
+  if (carregando || !velho() || !conexao() || navigator.onLine === false) return;
+  const falta = (falhou ? 60000 : 3000) - (Date.now() - tentouEm);
+  if (falta > 0) {
+    if (!tDepois) tDepois = setTimeout(() => { tDepois = 0; atualizarHistorico(); }, falta + 50);
+    return;
+  }
+  carregar();
+}
+
+// Avisa quando o histórico guardado muda (chegou do servidor, compra excluída ou com o tipo trocado).
+export function aoMudarHistorico(fn) { ouvintes.add(fn); return () => ouvintes.delete(fn); }

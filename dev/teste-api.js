@@ -576,6 +576,221 @@ async function testes(servidor) {
     r = await sync('Ana', [op('remover', { item: pilha2 }), op('remover', { item: acha(e, 'Coisa do cupom').id })]);
   }
 
+  secao('Cupom antigo: só histórico');
+  {
+    const diaHa = n => new Date(Date.now() - n * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Recife' });
+    const urlA = (n, dia) => 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + String(n).repeat(44) + '|2|1|1|ABCDEF' + (dia ? '&dia=' + dia : '');
+    const ler = async u => (await api({ acao: 'lerCupom', quem: 'Ana', url: u })).nota;
+    const base = l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao });
+    const decide = (nt, especial) => nt.linhas.map(l => {
+      const esp = especial && especial(l);
+      if (esp) return Object.assign(base(l), esp);
+      return l.itemId ? Object.assign(base(l), { acao: 'item', itemId: l.itemId }) : Object.assign(base(l), { acao: 'so', nome: l.nomeNovo });
+    });
+    const hist = () => api({ acao: 'historico', quem: 'Ana' });
+    const agora = async () => (await sync('Ana', [], -1)).estado;
+
+    // A lista do mês aberta, com o Arroz já no carrinho; o Tomate sem preço guardado.
+    r = await sync('Ana', [op('abrirLista'), op('ajustar', { item: arroz, qtd: 4, preco: 30 }), op('marcar', { item: arroz, valor: true }), op('ajustar', { item: tomate, preco: '' })]);
+    const e0 = await agora();
+    const det0 = acha(e0, 'Detergente');
+    ok(e0.aberta === true && porId(e0, arroz).pego && porId(e0, tomate).preco == null && !!det0 && typeof e0.hv === 'number', '(preparo: lista aberta, Arroz pego, Tomate sem preço, estado com hv)');
+    const h0 = await hist();
+
+    // 1) Nota de 60 dias atrás, confirmada por um app em cache (não manda soHistorico; manda atualizarPadrao).
+    const d60 = diaHa(60);
+    let na = await ler(urlA(5, d60));
+    igual([na.data, na.antiga, na.tipo, na.jaImportado, na.substituir], [d60, true, 'rapida', false, null], 'lerCupom de nota antiga: data da nota, "antiga" e palpite do tipo');
+    const dec1 = decide(na, l => (/DETERG/.test(l.nomeCupom) ? { acao: 'so', nome: l.nomeNovo } : /FEIJAO/.test(l.nomeCupom) ? { acao: 'novo', nome: 'Feijão antigo' } : null));
+    r = await api({ acao: 'confirmarCupom', quem: 'Bia', nota: na, decisoes: dec1, opc: { atualizarPadrao: true } });
+    e = r.estado;
+    ok(r.ok && !!e, 'nota antiga confirmada');
+    igual([e.aberta, e.modo, porId(e, arroz).pego, porId(e, arroz).por, porId(e, arroz).qtd], [true, 'completa', true, 'Ana', 4], 'a lista aberta continua aberta, com o que já estava no carrinho');
+    igual([porId(e, arroz).padrao, porId(e, arroz).preco], [porId(e0, arroz).padrao, 30], 'quantidade de costume e preço de agora não mudam (mesmo com atualizarPadrao do app antigo)');
+    igual([porId(e, tomate).preco, porId(e, tomate).padrao, porId(e, tomate).qtd], [6.99, porId(e0, tomate).padrao, porId(e0, tomate).qtd], 'preço que estava vazio é preenchido; quantidades não');
+    const fa = acha(e, 'Feijão antigo');
+    igual(fa && [fa.padrao, fa.qtd, fa.preco, fa.pego], [0, 0, 7.49, false], 'item novo de nota antiga nasce fora da lista do mês (costume 0, quantidade 0)');
+    igual(e.ultima, e0.ultima, 'a "última compra" continua a mesma');
+    igual(e.atividade[0] && [e.atividade[0].q, e.atividade[0].t], ['Bia', 'importou'], 'atividade: Bia importou (não "finalizou")');
+    igual(e.hv, e0.hv + 1, 'a versão do histórico sobe');
+    igual(e.itens.filter(i => i.id !== (fa && fa.id)).map(i => [i.id, i.qtd, i.padrao, i.pego]), e0.itens.map(i => [i.id, i.qtd, i.padrao, i.pego]), 'nenhum outro item da lista mudou de quantidade');
+    h = await hist();
+    const cA = h.compras.find(c => c.data === d60 && c.origem === 'cupom');
+    ok(h.compras.length === h0.compras.length + 1 && !!cA && cA.total === 96.6 && cA.itens === 7, 'a compra entra no histórico com a data da nota');
+    igual([h.hv, h.tipos[cA.id]], [e.hv, 'rapida'], 'histórico: mesma versão do estado; tipo pelo tamanho da nota');
+    const orfao = () => h.itens.find(x => x.c === cA.id && /DETERG/.test(x.o || ''));
+    igual(orfao() && [orfao().i, orfao().o, orfao().d], ['', 'DETERG LIQ NEUTRO 500ML', d60], 'linha "só no histórico" guarda o nome do cupom');
+    ok(h.itens.filter(x => x.c === cA.id).length === 7 && h.itens.some(x => x.c === cA.id && x.i === arroz && x.q === 1), 'os itens da nota entram ligados aos itens da lista');
+
+    // 2) A mesma nota de novo.
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: dec1, opc: { soHistorico: true } });
+    ok(r.ok === false && /já foi importado/.test(r.erro), 'nota antiga repetida → erro, nada duplica');
+    na = await ler(urlA(5, d60));
+    ok(na.jaImportado === true, 'ler de novo avisa que já foi importado');
+    h = await hist();
+    igual([h.compras.length, h.hv], [h0.compras.length + 1, e.hv], 'histórico e versão iguais depois da tentativa repetida');
+    na = await ler(urlA(6, d60));
+    igual([na.jaImportado, na.parecida], [false, true], 'outra nota do mesmo dia e mesmo valor: aviso de "parecida"');
+
+    // 3) Nota ainda mais antiga (90 dias), subindo depois: fora de ordem. O app novo diz soHistorico e o tipo.
+    const d90 = diaHa(90);
+    na = await ler(urlA(6, d90));
+    igual([na.data, na.antiga, na.parecida], [d90, true, false], 'nota de 90 dias atrás lida depois da de 60');
+    const dec2 = decide(na, l => (/DETERG/.test(l.nomeCupom) ? { acao: 'item', itemId: det0.id } : null));
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: dec2, opc: { soHistorico: true, tipo: 'mes', atualizarPadrao: true } });
+    e = r.estado;
+    ok(r.ok && e.aberta === true && porId(e, arroz).pego && porId(e, arroz).preco === 30, 'segunda nota antiga também não mexe na lista');
+    igual([e.ultima, e.hv], [e0.ultima, e0.hv + 2], 'última compra igual; versão do histórico +1');
+    h = await hist();
+    const cB = h.compras.find(c => c.data === d90 && c.origem === 'cupom');
+    ok(!!cB && h.tipos[cB.id] === 'mes', 'o tipo escolhido no app (compra do mês) fica gravado');
+    ok(h.compras.findIndex(c => c.id === cB.id) > h.compras.findIndex(c => c.id === cA.id), 'o histórico vem por data: a de 90 dias depois da de 60, mesmo tendo subido por último');
+    igual(orfao() && orfao().i, det0.id, 'o app aprendeu o produto: a linha que estava "só no histórico" passa a contar para o item');
+    na = await ler(urlA(7, d90));
+    ok(na.linhas.find(l => /DETERG/.test(l.nomeCupom)).itemId === det0.id, 'e a próxima nota já casa o produto sozinha (Apelidos)');
+
+    // 4) Cupom sem chave: igual = mesmo dia, mesmo mercado, mesmo valor.
+    const d120 = diaHa(120);
+    na = await ler(urlA(7, d120));
+    const semChave = Object.assign({}, na, { chave: '' });
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: semChave, decisoes: decide(na), opc: {} });
+    ok(r.ok && r.estado.aberta === true, 'nota antiga sem chave entra (só histórico, pela data)');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: semChave, decisoes: decide(na), opc: {} });
+    ok(r.ok === false && /já foi importado/.test(r.erro), 'a mesma nota sem chave de novo → erro');
+    h = await hist();
+    igual(h.compras.filter(c => c.data === d120).length, 1, 'uma compra só nesse dia');
+
+    // 5) Corrigir o tipo depois, no histórico.
+    r = await sync('Ana', [op('tipoCompra', { compra: cA.id, tipo: 'mes' })]);
+    h = await hist();
+    igual([h.tipos[cA.id], h.hv], ['mes', e0.hv + 4], 'tipoCompra muda o tipo e sobe a versão do histórico');
+    r = await sync('Ana', [op('tipoCompra', { compra: cA.id, tipo: 'qualquer' }), op('ajustar', { item: cafe, qtd: 1 })]);
+    h = await hist();
+    igual([h.tipos[cA.id], h.hv], ['mes', e0.hv + 4], 'tipo inválido é ignorado; mexer na lista não sobe a versão do histórico');
+
+    // 6) O app manda: nota de hoje só para o histórico; e nota antiga como "a compra de agora".
+    na = await ler(urlA(8));
+    igual([na.antiga, na.jaImportado], [false, false], 'nota de hoje não é antiga');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: decide(na), opc: { soHistorico: true, atualizarPadrao: true } });
+    e = r.estado;
+    ok(r.ok && e.aberta === true && porId(e, arroz).pego && porId(e, arroz).preco === 30, 'nota de hoje com soHistorico: a lista fica como está');
+    igual(e.ultima, e0.ultima, 'e não vira a última compra');
+    const d30 = diaHa(30);
+    na = await ler(urlA(9, d30));
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: decide(na), opc: { soHistorico: false } });
+    e = r.estado;
+    igual([e.aberta, porId(e, arroz).pego, porId(e, arroz).preco], [false, false, 27.9], 'nota antiga com soHistorico:false vale como a compra de agora: encerra a lista e atualiza o preço');
+    igual(e.ultima && [e.ultima.data, e.ultima.origem], [d30, 'cupom'], 'e vira a última compra');
+    igual(e.atividade[0] && e.atividade[0].t, 'finalizou', 'atividade: finalizou');
+    h = await hist();
+    igual(h.tipos[h.compras.find(c => c.data === d30).id], 'mes', 'encerrou a lista do mês: compra do mês');
+    const ultimaAgora = e.ultima;
+    na = await ler(urlA(4, diaHa(150)).replace(/4{44}/, '4'.repeat(43) + '2'));
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: decide(na), opc: {} });
+    igual(r.estado.ultima, ultimaAgora, 'outra nota antiga depois disso continua sem trocar a última compra');
+
+    // 7) Cupom de meses atrás que a SEFAZ não devolve: erro explicado, e não fica guardado "para tentar depois".
+    const ha6 = new Date(Date.now() - 180 * 86400000);
+    const chaveVelha = ('26' + String(ha6.getFullYear()).slice(2) + String(ha6.getMonth() + 1).padStart(2, '0') + '1'.repeat(44)).slice(0, 44);
+    const nPend = (await agora()).pendentes.length;
+    r = await api({ acao: 'lerCupom', quem: 'Ana', url: 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + chaveVelha + '|2|1|1|PENDENTE' });
+    ok(r.ok === false && r.codigo !== 'pendente' && /meses atrás/.test(r.erro), 'cupom velho que a SEFAZ não devolve → erro explicado');
+    igual((await agora()).pendentes.length, nPend, 'e não entra na fila de pendentes');
+
+    // 8) O tipo passa da compra do app para o cupom que a substitui.
+    const c9 = hex8();
+    r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: arroz, qtd: 1 }), op('marcar', { item: arroz, valor: true }),
+      op('finalizar', { compra: c9, info: { data: nota.data, mercado: 'Feira', total: 20 } })]);
+    h = await hist();
+    igual(h.tipos[c9], 'rapida', 'compra rápida finalizada pelo app: tipo "rapida" no histórico');
+    na = await ler(urlA(4, nota.data).replace(/4{44}/, '4'.repeat(43) + '1'));
+    igual(na.substituir && na.substituir.id, c9, '(o cupom de hoje oferece substituir essa compra)');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: na, decisoes: decide(na), opc: { substituirId: c9, soHistorico: true } });
+    h = await hist();
+    const cS = h.compras.find(c => c.data === nota.data && c.origem === 'cupom' && h.tipos[c.id] === 'rapida');
+    ok(r.ok && !h.compras.some(c => c.id === c9) && !!cS, 'o cupom que substitui herda o tipo (compra rápida)');
+    igual(r.estado.ultima && r.estado.ultima.data, nota.data, 'substituir vale mais que soHistorico: a compra de hoje é a última');
+
+    r = await sync('Ana', [op('remover', { item: fa.id })]);
+  }
+
+  secao('Cupom: nota antiga que substitui, data vizinha, compra ainda aberta e cupom de meses atrás');
+  {
+    const diaHa = n => new Date(Date.now() - n * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Recife' });
+    const urlK = (k, dia) => 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + '8'.repeat(42) + k + '|2|1|1|ABCDEF' + (dia ? '&dia=' + dia : '');
+    const ler = async u => (await api({ acao: 'lerCupom', quem: 'Ana', url: u })).nota;
+    const base = l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao });
+    const decide = nt => nt.linhas.map(l => (l.itemId ? Object.assign(base(l), { acao: 'item', itemId: l.itemId }) : Object.assign(base(l), { acao: 'so', nome: l.nomeNovo })));
+    const hist = () => api({ acao: 'historico', quem: 'Ana' });
+    const agora = async () => (await sync('Ana', [], -1)).estado;
+    const resumo = est => est.itens.map(i => [i.id, i.qtd, i.padrao, i.pego, i.preco]);
+
+    // 1) Compra finalizada pelo app há 20 dias; hoje a lista do mês está aberta com o Arroz no carrinho.
+    //    O cupom daquele dia SUBSTITUI a compra no histórico e não reescreve a lista de agora.
+    const d20 = diaHa(20); const cV = hex8();
+    r = await sync('Ana', [op('abrirLista'), op('ajustar', { item: arroz, qtd: 2 }), op('marcar', { item: arroz, valor: true }),
+      op('finalizar', { compra: cV, info: { data: d20, mercado: 'Mercado exemplo', total: 50 } })]);
+    r = await sync('Ana', [op('abrirLista'), op('ajustar', { item: arroz, qtd: 5, preco: 30 }), op('marcar', { item: arroz, valor: true })]);
+    const e1 = await agora(); const h1 = await hist();
+    ok(e1.aberta && porId(e1, arroz).pego && e1.itens.every(i => i.preco != null || i.id !== arroz) && h1.compras.some(c => c.id === cV), '(preparo: compra de 20 dias atrás no histórico; lista aberta com Arroz pego, quantidade 5, preço 30)');
+    let nb = await ler(urlK('01', d20));
+    igual([nb.antiga, nb.substituir && nb.substituir.id, nb.substituir && nb.substituir.data], [true, cV, d20], 'lerCupom: nota antiga E oferta de substituir a compra do app daquele dia');
+    // App em cache: manda substituirId e atualizarPadrao, sem soHistorico.
+    r = await api({ acao: 'confirmarCupom', quem: 'Bia', nota: nb, decisoes: decide(nb), opc: { substituirId: cV, atualizarPadrao: true } });
+    e = r.estado;
+    ok(r.ok && e.aberta === true, 'nota antiga que substitui: confirmada, lista continua aberta');
+    const semPreco = {}; e1.itens.forEach(i => { if (i.preco == null) semPreco[i.id] = true; });
+    igual(resumo(e).filter(x => !semPreco[x[0]]), resumo(e1).filter(x => !semPreco[x[0]]), 'nenhum item muda de quantidade, de costume, de "pego" nem de preço (app em cache com atualizarPadrao)');
+    igual(resumo(e).filter(x => semPreco[x[0]]).map(x => x.slice(0, 4)), resumo(e1).filter(x => semPreco[x[0]]).map(x => x.slice(0, 4)), 'os itens que estavam sem preço também não mudam de quantidade');
+    igual([porId(e, arroz).qtd, porId(e, arroz).preco, porId(e, arroz).pego], [5, 30, true], 'Arroz continua no carrinho com 5 e R$ 30');
+    h = await hist();
+    const cN1 = h.compras.find(c => c.data === d20 && c.origem === 'cupom');
+    ok(!h.compras.some(c => c.id === cV) && !!cN1 && cN1.total === 96.6 && h.compras.length === h1.compras.length, 'no histórico a compra do app foi trocada pela do cupom');
+    igual([h.tipos[cN1.id], h.hv, e.hv], ['mes', h1.hv + 1, h1.hv + 1], 'herda o tipo (compra do mês); a versão do histórico sobe uma vez, igual no estado e no histórico');
+    igual(e.ultima && [e.ultima.data, e.ultima.origem, e.ultima.total], [d20, 'cupom', 96.6], 'ela era a última compra: continua sendo, agora com os valores do cupom');
+    igual(e.atividade[0] && e.atividade[0].t, 'importou', 'atividade: importou (não "finalizou")');
+
+    // 2) Compra do app com data vizinha à do cupom e o mesmo valor: é a mesma ida ao mercado.
+    const d9 = diaHa(9); const d8 = diaHa(8); const cN = hex8();
+    r = await sync('Ana', [op('finalizar', { compra: cN, info: { data: d9, mercado: 'Mercado exemplo', total: 96.6 } })]);
+    nb = await ler(urlK('02', d8));
+    igual([nb.substituir && nb.substituir.id, nb.substituir && nb.substituir.data, nb.jaImportado], [cN, d9, false], 'cupom com data de um dia depois e mesmo valor: oferece substituir a compra do app');
+    const cM = hex8(); const d15 = diaHa(15);
+    r = await sync('Ana', [op('abrirLista'), op('marcar', { item: arroz, valor: true }), op('finalizar', { compra: cM, info: { data: d15, mercado: 'Feira', total: 50 } })]);
+    igual((await ler(urlK('03', diaHa(14)))).substituir, null, 'dia vizinho com valor bem diferente: não oferece (é outra compra)');
+    igual((await ler(urlK('03', d15))).substituir.id, cM, 'no mesmo dia continua oferecendo, qualquer que seja o valor');
+    const hA = await hist();
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: nb, decisoes: decide(nb), opc: { substituirId: cN, soHistorico: true, tipo: 'mes', atualizarPadrao: false } });
+    h = await hist();
+    ok(r.ok && !h.compras.some(c => c.id === cN) && h.compras.filter(c => c.data === d8 || c.data === d9).length === 1 && h.compras.length === hA.compras.length, 'substituindo, fica uma compra só naqueles dias (o consumo não conta em dobro)');
+
+    // 3) Cupom de 5 dias atrás, mas da compra que AINDA está aberta (itens pegos naquele dia): é a compra de agora.
+    const d5 = diaHa(5); const ms5 = Date.now() - 5 * 86400000;
+    r = await sync('Ana', [op('fecharLista'), op('restaurar', { modo: 'completa', itens: [{ id: arroz, qtd: 2, pego: true, por: 'Ana', quando: ms5 }] })]);
+    e = await agora();
+    ok(e.aberta === true && porId(e, arroz).pego === true, '(preparo: lista aberta com o Arroz pego há 5 dias)');
+    igual((await ler(urlK('05', diaHa(60)))).antiga, true, 'nota de 60 dias atrás com essa lista aberta: antiga (não é dessa compra)');
+    nb = await ler(urlK('04', d5));
+    igual([nb.antiga, nb.substituir], [false, null], 'nota do dia em que os itens foram pegos: não é "antiga"');
+    r = await api({ acao: 'confirmarCupom', quem: 'Bia', nota: nb, decisoes: decide(nb), opc: { atualizarPadrao: false } });
+    e = r.estado;
+    igual([e.aberta, porId(e, arroz).pego, e.ultima && e.ultima.data, e.atividade[0] && e.atividade[0].t], [false, false, d5, 'finalizou'], 'app em cache confirmando esse cupom: encerra a compra aberta (não vira "só histórico" em silêncio)');
+    h = await hist();
+    igual(h.tipos[h.compras.find(c => c.data === d5 && c.origem === 'cupom').id], 'mes', 'e entra como compra do mês');
+
+    // 4) Cupom de meses atrás: erro próprio ('velho') e a op de guardar não o põe na espera.
+    const ha6 = new Date(Date.now() - 180 * 86400000);
+    const chaveVelha = ('26' + String(ha6.getFullYear()).slice(2) + String(ha6.getMonth() + 1).padStart(2, '0') + '3'.repeat(44)).slice(0, 44);
+    const urlVelha = 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + chaveVelha + '|2|1|1|PENDENTE';
+    const nPend = (await agora()).pendentes.length;
+    r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlVelha });
+    igual([r.ok, r.codigo, /meses atrás/.test(r.erro)], [false, 'velho', true], 'lerCupom de cupom velho que a SEFAZ não devolve → codigo "velho"');
+    r = await sync('Ana', [op('guardarCupom', { url: urlVelha })]);
+    igual([r.feitos.length, r.estado.pendentes.length], [1, nPend], 'guardarCupom de cupom velho: a op é aceita, mas nada entra na fila de pendentes');
+    r = await api({ acao: 'lerCupom', quem: 'Ana', url: 'https://exemplo.com/?p=' + chaveVelha });
+    igual([r.codigo, /Pernambuco/.test(r.erro)], ['erro', true], 'link de fora da SEFAZ-PE continua com o erro do link');
+  }
+
   secao('Limites');
   {
     const muitas = [];
@@ -592,12 +807,16 @@ async function testes(servidor) {
     const dados = JSON.parse(fs.readFileSync(DADOS, 'utf8'));
     igual(dados.props.opsVistas.split(',').length, 300, 'guarda só os últimos 300 ids');
     ok(dados.props.opsVistas.split(',').every(x => /^[0-9a-f]{8}$/.test(x)), 'cada id guardado tem 8 caracteres');
-    igual(dados.props.esquemaApi, '2', 'migração das colunas marcada');
+    igual(dados.props.esquemaApi, '3', 'migração das colunas marcada');
     const compras = dados.abas.find(a => a.nome === 'Compras');
     ok(compras.linhas.slice(1).every(l => typeof l[7] === 'string'), 'chave do cupom gravada como texto');
     const itens = dados.abas.find(a => a.nome === 'Itens');
     igual(itens.linhas[0].slice(11, 13), ['obs', 'falta'], 'cabeçalho da aba Itens ganhou obs e falta no fim');
     igual(itens.linhas[0].slice(0, 11), ['id', 'secao', 'nome', 'padrao', 'un', 'qtd', 'pego', 'por', 'quando', 'ordem', 'preco'], 'as 11 colunas antigas não mudaram');
+    igual([compras.linhas[0].slice(0, 9).length, compras.linhas[0].slice(9)], [9, ['tipo', 'hist']], 'aba Compras: tipo e hist entram no fim, depois das 9 colunas antigas');
+    const ci = dados.abas.find(a => a.nome === 'CompraItens');
+    igual([ci.linhas[0].length, ci.linhas[0][9]], [10, 'orig'], 'aba CompraItens: orig (nome no cupom) entra no fim');
+    ok(compras.linhas.slice(1).some(l => l[10] === true) && compras.linhas.slice(1).some(l => l[10] === '' || l[10] == null), 'só as notas antigas ficam marcadas como "só histórico"');
   }
 }
 
