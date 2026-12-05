@@ -58,3 +58,29 @@ body.modo #sugCard,body.modo .sg,body.modo .sg-t{display:none}
 .qr-tocha[aria-pressed="true"]{background:#fff;color:#000}
 
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+/* ---------- entrada por convite, várias listas ---------- */
+/* código do convite em letras grandes (tela do convite e folha Convidar) */
+.cartao-cod{display:flex;flex-direction:column;gap:6px}
+.cod-grande{display:block;font-size:32px;line-height:40px;font-weight:700;letter-spacing:.08em;white-space:nowrap}
+.form .f>input.cod-campo{width:100%;height:auto;min-height:60px;padding-top:8px;padding-bottom:8px;font-size:28px;line-height:36px;font-weight:600;letter-spacing:.06em;text-align:center}
+.form .f>input.cod-campo::placeholder{font-weight:400;letter-spacing:.04em;opacity:.45}
+.warn p{margin:0}
+.warn p+p{margin-top:8px}
+/* telas de entrada: letra maior e nenhum alvo de toque com menos de 48 px */
+.view.boas .boas-txt,.view.boas .boas-perg{font-size:18px;line-height:1.4}
+.view.boas .boas-perg{margin:24px 0 0;font-weight:600}
+.view.boas .note,.view.boas .warn{font-size:16px;line-height:1.4}
+.view.boas .form .f>input{min-height:56px;font-size:18px}
+.view.boas .linkbtn{min-height:48px;font-size:16px}
+.view.boas[data-estado="inicio"] .big{margin-top:16px}
+.view.boas .big.ghost{margin-top:12px}
+/* lista aberta entre várias, e o cartão de instalar */
+.selo-lista{display:block;max-width:100%;min-height:44px;margin:8px 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.instala{margin-top:12px}
+.instala b{display:block;font-size:17px}
+.instala p{margin:4px 0 12px}
+.instala .acts{display:flex;gap:8px}
+.form .f>button.lk>span{display:block;padding:8px 0}
+.form .f>button.lk.atual{font-weight:600}
+.cv-sub{margin:4px 4px 0;font-size:16px;line-height:1.4}

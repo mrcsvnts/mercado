@@ -7,7 +7,11 @@ const r2 = v => Math.round(v * 100) / 100;
 export const chaveDaUrl = url => { const m = String(url).match(/[?&]p=(\d{44})/) || String(url).match(/(\d{44})/); return m ? m[1] : ''; };
 // Iguais a texto_ e erroDoLink_ no Codigo.gs.
 const texto = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+]+\s*/, '').slice(0, max).trim();
-const linkSefaz = url => { const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i); return !!m && /(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1]); };
+// Igual a celula_ e nomeLimpo_ no Codigo.gs: texto que vai para a planilha não começa por "=", "+", "-" nem "@".
+const celula = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+\-@\s]+/, '').slice(0, max).trim();
+// Limites por casa (MAX_ITENS, MAX_PENDENTES e MAX_PEND_LETRAS no Codigo.gs).
+const MAX_ITENS = 400, MAX_PENDENTES = 8, MAX_PEND_LETRAS = 2000;
+const linkSefaz = url => { if (String(url || '').trim().length > 400 || /[^\x20-\x7e]|["\\]/.test(String(url || '').trim())) return false; const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i); return !!m && /(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1]); };
 const hoje = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 // Igual a chaveVelha_ no Codigo.gs: a chave do cupom traz o ano e o mês (AAMM); velha = de pelo menos 2 meses atrás.
 // Cupom assim não fica guardado "para importar depois".
@@ -100,6 +104,7 @@ export function aplicarOp(est, op, quem) {
         if ('preco' in d) it.preco = preco;
         if (d.obs != null) it.obs = obs;
       } else {
+        if (s.itens.length >= MAX_ITENS) break;   // lista no limite: o servidor manda o aviso
         const qtd = temQtd ? Math.max(0, num(d.qtd)) : padrao;
         const ordem = s.itens.reduce((m, i) => Math.max(m, num(i.ordem)), 0) + 1;
         s.itens = s.itens.concat([{ id: idNovo, secao, nome, padrao, un, qtd, pego: false, por: '', quando: null, ordem, preco, obs, falta: false }]);
@@ -151,7 +156,7 @@ export function aplicarOp(est, op, quem) {
         const pego = d.pego === true && q > 0;
         const ms = Number(d.quando);
         it.qtd = q; it.pego = pego;
-        it.por = pego ? String(d.por == null ? '' : d.por).replace(/\s+/g, ' ').trim().slice(0, 20).trim() : '';
+        it.por = pego ? celula(d.por, 20) : '';
         it.quando = ms > 0 ? ms : null;
         it.obs = texto(d.obs, 80);
         it.falta = d.falta === true && !pego;
@@ -166,8 +171,8 @@ export function aplicarOp(est, op, quem) {
       const info = op.info || {};
       const soma = pegos.reduce((t, i) => t + (i.preco ? r2(num(i.qtd) * i.preco) : 0), 0);
       const total = info.total === '' || info.total == null ? soma : num(info.total);
-      const mercado = String(info.mercado || '').trim().slice(0, 60);
-      s.ultima = { data: /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje(), mercado, total: r2(total), itens: pegos.length, origem: 'app' };
+      const mercado = celula(info.mercado, 60);
+      s.ultima = { data: /^\d{4}-\d{2}-\d{2}$/.test(String(info.data)) ? String(info.data) : hoje(), mercado, total: r2(total), itens: pegos.length, origem: 'app' };
       if (mercado && (s.mercados || []).indexOf(mercado) < 0) s.mercados = (s.mercados || []).concat([mercado]);
       reiniciar(); s.aberta = false; s.modo = 'completa'; ativ('finalizou', mercado);
       break;
@@ -176,12 +181,18 @@ export function aplicarOp(est, op, quem) {
     case 'tipoCompra': break;      // idem: compra do mês ou compra rápida fica no histórico
     case 'guardarCupom': {
       const url = String(op.url || '').trim(), ch = chaveDaUrl(url), l = s.pendentes || [];
-      if (url && linkSefaz(url) && !chaveVelha(ch) && !l.some(p => p.url === url || (ch && p.chave === ch))) s.pendentes = l.concat([{ url, chave: ch, em: hoje() }]);
+      if (url && linkSefaz(url) && !chaveVelha(ch) && l.length < MAX_PENDENTES && l.reduce((t, p) => t + String(p.url || '').length, 0) + url.length <= MAX_PEND_LETRAS && !l.some(p => p.url === url || (ch && p.chave === ch))) s.pendentes = l.concat([{ url, chave: ch, em: hoje() }]);
       break;
     }
     case 'descartarPendente': {
       const ch = chaveDaUrl(op.url);
       s.pendentes = (s.pendentes || []).filter(p => p.url !== op.url && !(ch && p.chave === ch));
+      break;
+    }
+    // nomeLista {nome}: o nome da lista da casa (vai no campo 'casa' do estado).
+    case 'nomeLista': {
+      const nome = celula(op.nome, 30);
+      if (nome) s.casa = { ...(est.casa || {}), nome };
       break;
     }
     case 'secoes': {

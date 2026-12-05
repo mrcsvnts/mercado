@@ -8,6 +8,7 @@ const VERSAO = 'mercado-__VERSAO__';
 const ESSENCIAIS = [
   './',
   'index.html',
+  'config.js',
   'css/base.css',
   'css/m3-cores.css',
   'css/m3.css',
@@ -22,6 +23,8 @@ const ESSENCIAIS = [
   'js/ui-lista.js',
   'js/ui-item.js',
   'js/ui-config.js',
+  'js/ui-entrada.js',
+  'js/ui-convite.js',
   'js/ui-cupom.js',
   'js/ui-hist.js',
   'js/sugestao.js',

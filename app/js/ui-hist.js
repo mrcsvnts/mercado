@@ -3,11 +3,12 @@
 // a tela abre na hora (mesmo sem internet) e atualiza por trás quando a lista mudou.
 
 import { $, esc, brl, qtxt, ic, dataLonga, normal, toast, pedir, abrirFolha, fecharFolha, MESES, SEM, SEC_IC } from './util.js';
-import { chamar, conexao } from './api.js';
+import { chamar, conexao, chaveDe } from './api.js';
 import { S, enviar } from './store.js';
 import { tipoDaCompra } from './sugestao.js';
 
-const K_HIST = 'mercado:hist';
+// Cada lista deste aparelho guarda o seu histórico (a lista "0" continua em 'mercado:hist').
+const K_HIST = chaveDe('hist', (conexao() || {}).id || '_');
 
 let H = null;             // {de, v, hv, compras, itens, fora:[ids excluídos aqui]}
 let sujo = false;         // alguém avisou que os dados mudaram

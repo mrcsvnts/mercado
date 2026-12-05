@@ -547,3 +547,11 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] :is(.sug-item,.sug-aprende) .lk-mini{margin-left:-8px}
 [data-pele="m3"] .sug-aprende .lk-mini{display:block;margin-top:4px}
 [data-pele="m3"] .lk-mini:disabled{color:var(--md-on-surface-variant);cursor:default}
+
+/* entrada por convite, várias listas */
+[data-pele="m3"] .cod-grande{color:var(--md-on-surface)}
+[data-pele="m3"] .view.boas .boas-perg{color:var(--md-on-surface)}
+[data-pele="m3"] .selo-lista{padding:0 16px;border-radius:22px;background-color:var(--md-secondary-container);color:var(--md-on-secondary-container);font:500 14px/20px var(--f);letter-spacing:.1px}
+[data-pele="m3"] .instala b{font:500 16px/24px var(--f);letter-spacing:.15px}
+[data-pele="m3"] .instala p,[data-pele="m3"] .cv-sub{color:var(--md-on-surface-variant)}
+[data-pele="m3"] .instala .btn.soft{color:var(--md-primary);box-shadow:inset 0 0 0 1px var(--md-outline-variant)}

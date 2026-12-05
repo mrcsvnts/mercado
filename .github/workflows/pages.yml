@@ -39,6 +39,28 @@ jobs:
           fi
           cat app/versao.json
 
+      # O endereço do servidor da lista (a URL /exec do Apps Script) não fica no repositório:
+      # vem da variável de repositório MERCADO_API_URL (Settings → Secrets and variables → Actions → Variables).
+      # É variável, não segredo: o valor acaba público no app de qualquer forma. Sem a variável, o app é publicado
+      # com o config vazio e mostra a tela antiga, de colar o código de conexão.
+      - name: Gravar o endereço do servidor (app/config.js)
+        env:
+          MERCADO_API_URL: ${{ vars.MERCADO_API_URL }}
+        run: |
+          set -euo pipefail
+          URL="$(printf '%s' "${MERCADO_API_URL:-}" | tr -d '[:space:]')"
+          if [ -z "$URL" ]; then
+            echo "::warning::A variável MERCADO_API_URL não está definida: o app sai sem servidor (tela de colar código)."
+          elif ! printf '%s' "$URL" | grep -Eq '^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$'; then
+            echo "::error::MERCADO_API_URL tem de ser a URL da implantação: https://script.google.com/macros/s/.../exec"
+            exit 1
+          fi
+          {
+            echo "// Gravado na publicação (.github/workflows/pages.yml) a partir da variável MERCADO_API_URL."
+            printf 'export const API = "%s";\n' "$URL"
+          } > app/config.js
+          test -n "$URL" && echo "config.js gravado com o endereço do servidor." || echo "config.js gravado vazio."
+
       - name: Configurar o Pages
         uses: actions/configure-pages@v6.0.0
 

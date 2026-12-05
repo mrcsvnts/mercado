@@ -1,8 +1,10 @@
-// Ajustes (#sConfig), tema e a tela de boas-vindas do primeiro acesso.
+// Ajustes (#sConfig) e tema. O primeiro acesso e os convites ficam em ui-entrada.js e ui-convite.js.
 
-import { $, esc, ic, toast, pedir, abrirFolha, pref, salvarPref, vibrar, compartilhar, copiar, carregarScript, haQuanto, VERSAO } from './util.js';
-import { S, enviar, aoMudar, eu, definirEu, pendentes, status, sair, ultimaSincronia, sincronizar } from './store.js';
-import { chamar, conexao, salvarConexao, lerCodigo, linkConvite } from './api.js';
+import { $, esc, ic, toast, pedir, abrirFolha, fecharFolha, pref, salvarPref, vibrar, haQuanto, VERSAO } from './util.js';
+import { S, enviar, aoMudar, eu, definirEu, pendentes, status, sair, ultimaSincronia, sincronizar, esvaziar, idLista, nomeLista, semAcesso, soEuNaLista, avisarSaida } from './store.js';
+import { chamar, listas, atualizarLista, trocarLista, filaGuardada, apiConfig, MAX_LISTAS } from './api.js';
+import { abrirEntrada } from './ui-entrada.js';
+import { abrirConvidar } from './ui-convite.js';
 import { atualizarTela } from './ui-lista.js';
 import { ico } from './icones.js';
 import { CORES, aplicarPele, pintarBarra } from './pele.js';
@@ -17,24 +19,46 @@ export function aplicarTema() {
 }
 
 /* ---------- ajustes ---------- */
+// Pelo que o servidor conta, só esta pessoa está na lista? (a conta fica no store.js: soEuNaLista)
+export const soEu = () => soEuNaLista();
+const notaSair = () => (soEu()
+  ? 'Só você está nesta lista. Antes de sair, convide alguém: sem outra pessoa (ou outro celular seu) nela, ninguém consegue voltar.'
+  : 'Sair tira esta lista deste celular. Ela continua salva para as outras pessoas, e dá para voltar com um convite novo.');
 function desenha() {
   const est = S.estado, n = pendentes(), st = status(), tema = pref('tema'), pele = pref('pele'), cor = pref('cor');
   const temWake = 'wakeLock' in navigator, temVib = !!navigator.vibrate;
   const ult = ultimaSincronia();
   const secs = est.secoes;
+  const id = idLista(), todas = listas(), nome = nomeLista();
+  // Servidor ainda antigo (não manda 'casa'): sem nome de lista, convite novo nem troca de chave.
+  const novo = !!S.base.casa;
+  const gente = (est.pessoas || []).filter(Boolean);
+  const espera = k => k + (k > 1 ? ' alterações esperando' : ' alteração esperando') + ' para subir';
+  const linhaLista = l => {
+    const k = l.id === id ? n : filaGuardada(l.id);
+    const sub = [l.id === id ? 'Aberta agora' : '', l.semAcesso ? 'Sem acesso: peça um convite novo' : '', k ? espera(k) : ''].filter(Boolean).join(' · ');
+    return `<div class="f"><button type="button" class="lk ${l.id === id ? 'atual' : ''}" data-lista="${esc(l.id)}" ${l.id === id ? 'aria-current="true"' : ''}><span>${esc(l.id === id ? nome : l.nome)}${sub ? '<small>' + esc(sub) + '</small>' : ''}</span></button></div>`;
+  };
   $('gBody').innerHTML = `
     <div class="lbl">Você</div>
     <div class="form"><div class="f"><span>Seu nome</span><input id="gNome" class="r" value="${esc(eu())}" maxlength="20" autocomplete="given-name" autocapitalize="words" aria-label="Seu nome" style="max-width:60%"></div></div>
-    <p class="note">É o nome que aparece para a outra pessoa quando você pega um item.</p>
+    <p class="note">É o nome que aparece para as outras pessoas da lista quando você pega um item.</p>
 
-    <div class="lbl">Convidar</div>
+    <div class="lbl">Esta lista</div>
     <div class="form">
-      <div class="f"><button type="button" class="lk" id="gConv">Enviar convite para outro celular</button></div>
-      <div class="f"><button type="button" class="lk" id="gCopia">Copiar link do convite</button></div>
-      <div class="f"><button type="button" class="lk" id="gQr">Mostrar QR code do convite</button></div>
+      ${novo ? `<div class="f"><span>Nome da lista</span><input id="gLista" class="r" value="${esc(nome)}" maxlength="30" autocomplete="off" autocapitalize="sentences" aria-label="Nome da lista" style="max-width:60%"></div>` : ''}
+      <div class="f"><button type="button" class="lk" id="gConv">Convidar alguém</button></div>
+      ${gente.length ? `<div class="f"><span>Pessoas<small>${esc(gente.join(', '))}</small></span></div>` : ''}
     </div>
-    <div id="gQrBox" hidden style="background:#fff;border-radius:16px;padding:12px;margin:12px auto 0;max-width:300px"></div>
-    <p class="note">Quem abrir o link entra na lista de vocês. Mande só para quem é de casa.</p>
+    <p class="note">Quem recebe o convite entra nesta lista. Mande só para quem é de casa.${id && id !== '0' ? ` Identificação da lista: <b class="num">${esc(id)}</b>. Se perder o acesso, informe isto a quem mantém o app.` : ''}</p>
+
+    <div class="lbl" id="gListasLbl">${todas.length > 1 ? 'Listas neste celular' : 'Outras listas'}</div>
+    <div class="form" id="gListas">
+      ${todas.length > 1 ? todas.map(linhaLista).join('') : ''}
+      <div class="f"><button type="button" class="lk" id="gOutra">Entrar em outra lista</button></div>
+      ${apiConfig() ? '<div class="f"><button type="button" class="lk" id="gCriar">Criar outra lista</button></div>' : ''}
+    </div>
+    ${todas.length > 1 ? '<p class="note">Toque numa lista para trocar. O que você mexeu em cada uma fica guardado.</p>' : ''}
 
     <div class="lbl">Durante a compra</div>
     <div class="form">
@@ -64,7 +88,7 @@ function desenha() {
 
     <div class="lbl">Ordem das seções</div>
     <div class="form" id="gSecs">${secs.map((s, i) => `<div class="f sec-ord"><span>${ic(s)}${esc(s)}</span><button type="button" class="ord" data-i="${i}" data-d="-1" aria-label="Subir ${esc(s)}" ${i ? '' : 'disabled'}>${ico('cima')}</button><button type="button" class="ord" data-i="${i}" data-d="1" aria-label="Descer ${esc(s)}" ${i < secs.length - 1 ? '' : 'disabled'}>${ico('baixo')}</button></div>`).join('')}</div>
-    <p class="note">Deixe na ordem dos corredores do mercado de vocês. Vale para os dois celulares.</p>
+    <p class="note">Deixe na ordem dos corredores do mercado de vocês. Vale para todos os celulares da lista.</p>
 
     <div class="lbl">Sobre</div>
     <div class="form">
@@ -72,30 +96,53 @@ function desenha() {
       <div class="f"><span>Sincronia<small>${esc(st === 'offline' ? 'Sem internet agora.' : st === 'erro' ? 'O servidor recusou a conexão.' : ult ? 'Última resposta do servidor ' + haQuanto(ult) + '.' : 'Ainda sem resposta do servidor.')} ${n ? esc(n + (n > 1 ? ' alterações esperando' : ' alteração esperando') + ' para subir.') : 'Nada esperando para subir.'}</small></span><button type="button" class="pill" id="gSync">Sincronizar</button></div>
       <div class="f"><button type="button" class="lk" id="gAtual">Procurar atualização do app</button></div>
     </div>
-    <button type="button" class="big red" id="gSair">Sair desta conexão</button>
-    <p class="note">Sair apaga a lista guardada neste aparelho. A lista de vocês continua salva e dá para entrar de novo com um convite.</p>`;
+    ${novo ? `<div class="lbl">Segurança</div>
+    <div class="form"><div class="f"><button type="button" class="lk" id="gTirar">Tirar o acesso dos outros celulares</button></div></div>
+    <p class="note">Use se um celular foi perdido ou se entrou alguém que não devia.</p>` : ''}
+    <button type="button" class="big red" id="gSair">Sair desta lista</button>
+    <p class="note" id="gSairNota">${esc(notaSair())}</p>`;
 
   $('gNome').onchange = () => {
     const v = $('gNome').value.trim();
     if (!v) { $('gNome').value = eu(); return; }
     definirEu(v); sincronizar(); toast('Nome salvo.');
+    // O aviso de "só você está nesta lista" não depende do nome: redesenha só a nota, sem tirar o foco do campo.
+    if ($('gSairNota')) $('gSairNota').textContent = notaSair();
   };
-  $('gConv').onclick = async () => {
-    const r = await compartilhar({ title: 'Mercado', text: 'Entre na nossa lista do mercado:', url: linkConvite() });
-    if (r === 'copiado') toast('Convite copiado. Cole na conversa com a pessoa.');
-    else if (r === 'falhou') toast('Não consegui compartilhar o convite.');
+  $('gNome').onblur = () => setTimeout(confereFolha, 0);
+  if ($('gLista')) $('gLista').onblur = () => setTimeout(confereFolha, 0);
+  if ($('gLista')) $('gLista').onchange = () => {
+    const v = $('gLista').value.replace(/\s+/g, ' ').trim().replace(/^[=+\-@\s]+/, '').slice(0, 30).trim();
+    if (!v || v === nomeLista()) { $('gLista').value = nomeLista(); return; }
+    enviar({ t: 'nomeLista', nome: v }); atualizarLista(idLista(), { nome: v });
+    $('gLista').value = v; toast('Nome da lista salvo.');
   };
-  $('gCopia').onclick = async () => toast((await copiar(linkConvite())) ? 'Link do convite copiado.' : 'Não consegui copiar o link.');
-  $('gQr').onclick = async () => {
-    const box = $('gQrBox');
-    if (!box.hidden) { box.hidden = true; box.innerHTML = ''; $('gQr').textContent = 'Mostrar QR code do convite'; return; }
-    try {
-      if (!window.qrcode) await carregarScript('vendor/qrcode.js');
-      const qr = window.qrcode(0, 'M'); qr.addData(linkConvite()); qr.make();
-      box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
-      box.hidden = false; $('gQr').textContent = 'Esconder QR code';
-      box.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    } catch (_) { toast('Não consegui montar o QR code.'); }
+  $('gConv').onclick = () => {
+    if (semAcesso()) { toast('Este celular perdeu o acesso a esta lista. Peça um convite novo a alguém da lista.'); return; }
+    abrirConvidar();
+  };
+  $('gListas').onclick = e => {
+    const b = e.target.closest('[data-lista]'); if (!b) return;
+    const l = listas().find(x => x.id === b.dataset.lista);
+    if (l && l.id !== idLista()) trocarPara(l);
+  };
+  // A tela de entrada toma o lugar do app; a folha de Ajustes fecha antes.
+  const entrada = estado => { fecharFolha(); setTimeout(() => abrirEntrada(estado), 60); };
+  const cheio = () => { if (listas().length < MAX_LISTAS) return false; toast('Este celular já guarda ' + MAX_LISTAS + ' listas. Saia de uma para entrar em outra.', null, null, { ms: 6000 }); return true; };
+  $('gOutra').onclick = () => { if (!cheio()) entrada(apiConfig() ? 'codigo' : 'antigo'); };
+  if ($('gCriar')) $('gCriar').onclick = () => { if (!cheio()) entrada('nova'); };
+  if ($('gTirar')) $('gTirar').onclick = () => {
+    pedir('Tirar o acesso dos outros celulares?', 'Todos os outros celulares saem desta lista e vão precisar de um convite novo. Use se um celular foi perdido ou se entrou alguém que não devia.', 'Tirar o acesso', async () => {
+      toast('Tirando o acesso…');
+      try {
+        const r = await chamar('trocarChave', {}, { espera: 30000 });
+        atualizarLista(idLista(), { k: String(r.k) });
+        sincronizar();
+        toast('Pronto. Só este celular continua na lista. Convide os outros de novo.', null, null, { ms: 6000 });
+      } catch (e) {
+        toast(e.codigo === 'rede' || e.codigo === 'demora' ? 'Sem internet agora. Tente de novo quando a conexão voltar.' : (e.message || 'Não deu certo. Tente de novo.'), null, null, { ms: 6000 });
+      }
+    }, true);
   };
   $('gTela').onchange = () => { salvarPref('tela', $('gTela').checked ? '1' : '0'); atualizarTela(); };
   $('gVib').onchange = () => { salvarPref('vibra', $('gVib').checked ? '1' : '0'); vibrar(20); };
@@ -135,65 +182,70 @@ function desenha() {
     } catch (_) { toast('Sem internet para procurar atualização.'); }
   };
   $('gSair').onclick = () => {
-    const k = pendentes();
-    pedir('Sair desta conexão?', k ? `Há ${k} ${k > 1 ? 'alterações que ainda não subiram' : 'alteração que ainda não subiu'} e ${k > 1 ? 'serão perdidas' : 'será perdida'}.` : 'Este aparelho deixa de ver a lista até entrar de novo com um convite.', 'Sair', () => { sair(); location.reload(); }, true);
+    const k = pendentes(), so = soEu(S.estado), idL = idLista();
+    // Quem sai sendo a única pessoa não tem a quem pedir convite: o aviso diz isso, e não "só com convite novo".
+    pedir('Sair de ' + nomeLista() + '?', (so
+      ? 'Só você está nesta lista. Se este é o único celular com ela, ao sair ninguém mais consegue abrir a lista nem as compras guardadas. Antes de sair, toque em Convidar alguém e ponha outra pessoa (ou outro celular seu) na lista.'
+        + (idL && idL !== '0' ? ' Se sair assim mesmo, anote antes a identificação da lista: ' + idL + '.' : '')
+      : 'Este celular deixa de ver esta lista. Para voltar, só com convite novo.')
+      + (k ? ` Há ${k} ${k > 1 ? 'alterações que ainda não subiram' : 'alteração que ainda não subiu'} e ${k > 1 ? 'serão perdidas' : 'será perdida'}.` : ''),
+    so ? 'Sair assim mesmo' : 'Sair', async () => {
+      // Avisa o servidor (o nome sai de "Pessoas" dos outros celulares) e sai; sem internet, sai do mesmo jeito.
+      toast('Saindo…'); await avisarSaida(); sair(); location.reload();
+    }, true);
   };
+}
+
+// Troca a lista aberta neste celular: tenta subir o que falta desta, grava qual abre e recarrega a página.
+let trocando = false;
+async function trocarPara(l) {
+  if (trocando) return;
+  trocando = true;
+  toast('Trocando para ' + l.nome + '…');
+  const sobra = navigator.onLine === false || semAcesso() ? pendentes() : await esvaziar(5000);
+  trocando = false;
+  const vai = () => { trocarLista(l.id); location.reload(); };
+  if (sobra) pedir('Trocar mesmo assim?', `Há ${sobra} ${sobra > 1 ? 'alterações desta lista que ainda não subiram. Elas ficam guardadas e sobem' : 'alteração desta lista que ainda não subiu. Ela fica guardada e sobe'} quando houver internet.`, 'Trocar', vai);
+  else vai();
+}
+
+// Com duas ou mais listas, quando a aberta não é a primeira do aparelho: um selo diz em qual a pessoa está.
+function desenhaSelo() {
+  const b = $('seloLista'); if (!b) return;
+  const todas = listas(), id = idLista();
+  const mostra = todas.length > 1 && todas[0].id !== id;
+  b.hidden = !mostra;
+  if (mostra) b.textContent = 'Você está em: ' + nomeLista() + ' · Trocar';
 }
 
 const aberto = () => $('sConfig').classList.contains('open');
 
-export function abrirConfig() { desenha(); abrirFolha('sConfig'); }
+export function abrirConfig(alvo) {
+  desenha(); abrirFolha('sConfig');
+  if (alvo && $(alvo)) setTimeout(() => { try { $(alvo).scrollIntoView({ block: 'start' }); } catch (_) {} }, 80);
+}
 
 export function iniciarConfig() {
-  $('btnConfig').onclick = abrirConfig;
-  // A ordem das seções pode mudar no outro celular enquanto a folha está aberta.
-  let chave = '';
+  $('btnConfig').onclick = () => abrirConfig();
+  $('seloLista').onclick = () => abrirConfig('gListasLbl');
+  desenhaSelo();
   aoMudar(info => {
+    if (info && info.origem === 'servidor') desenhaSelo();
     if (!aberto() || (info && (info.origem === 'presenca' || info.origem === 'status'))) return;
-    const nova = S.estado.secoes.join('|');
-    if (nova === chave) return;
-    chave = nova;
-    const foco = document.activeElement && document.activeElement.id === 'gNome';
-    if (!foco) { const y = $('gBody').scrollTop; desenha(); $('gBody').scrollTop = y; }
+    confereFolha();
   });
 }
 
-/* ---------- boas-vindas ---------- */
-// Mostra a tela de primeiro acesso e só resolve quando a conexão foi validada com 'ping'.
-export function boasVindas(codigoInicial) {
-  return new Promise(resolve => {
-    const v = $('vBoas'), nome = $('bNome'), cod = $('bCod'), btn = $('bEntrar'), err = $('bErro');
-    document.body.classList.add('sem-conexao');
-    v.hidden = false;
-    nome.value = eu();
-    const guardada = conexao();
-    if (codigoInicial) cod.value = codigoInicial;
-    else if (guardada) cod.value = linkConvite(guardada).split('#c=')[1] || '';
-    const falha = m => { err.textContent = m; err.hidden = false; btn.disabled = false; btn.textContent = 'Entrar na lista'; };
-
-    async function entrar() {
-      err.hidden = true;
-      const n = nome.value.trim();
-      if (!n) { falha('Escreva seu nome para a outra pessoa saber quem pegou cada item.'); nome.focus(); return; }
-      const c = lerCodigo(cod.value);
-      if (!c) { falha('Esse código não parece certo. Copie o convite inteiro e cole de novo.'); cod.focus(); return; }
-      btn.disabled = true; btn.textContent = 'Conectando…';
-      try {
-        await chamar('ping', {}, { con: c, quem: n, espera: 20000 });
-      } catch (e) {
-        falha(e.codigo === 'chave' ? 'O código foi recusado. Peça um convite novo para quem configurou a lista.'
-          : e.codigo === 'rede' ? 'Sem internet agora. Conecte o celular e tente de novo.'
-          : (e.message || 'Não consegui conectar. Tente de novo.'));
-        return;
-      }
-      salvarConexao(c); definirEu(n);
-      v.hidden = true; document.body.classList.remove('sem-conexao');
-      btn.disabled = false; btn.textContent = 'Entrar na lista';
-      resolve();
-    }
-    btn.onclick = entrar;
-    nome.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (cod.value.trim()) entrar(); else cod.focus(); } };
-    if (codigoInicial && nome.value.trim()) entrar();
-    else setTimeout(() => (nome.value ? cod : nome).focus(), 200);
-  });
+// A ordem das seções, o nome da lista e as pessoas podem mudar no outro celular enquanto a folha está aberta.
+// Com o cursor num campo, a folha não é redesenhada na hora (apagaria o que a pessoa digita): fica para quando o
+// cursor sair do campo, e por isso a marca só anda quando a folha foi mesmo redesenhada.
+let marcaFolha = '';
+function confereFolha() {
+  if (!aberto()) return;
+  const nova = S.estado.secoes.join('|') + '#' + nomeLista() + '#' + (S.estado.pessoas || []).join('|');
+  if (nova === marcaFolha) return;
+  const foco = document.activeElement && /^(gNome|gLista)$/.test(document.activeElement.id);
+  if (foco) { if ($('gSairNota')) $('gSairNota').textContent = notaSair(); return; }
+  marcaFolha = nova;
+  const y = $('gBody').scrollTop; desenha(); $('gBody').scrollTop = y;
 }

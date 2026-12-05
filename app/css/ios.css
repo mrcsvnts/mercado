@@ -399,3 +399,10 @@ html[data-pele="ios"].com-folha{overflow:hidden}
 [data-pele="ios"] :is(.sug-item,.sug-aprende) .lk-mini{padding-left:0}
 [data-pele="ios"] .sug-aprende .lk-mini{display:block}
 [data-pele="ios"] .lk-mini:disabled{color:var(--sec)}
+
+/* entrada por convite, várias listas */
+[data-pele="ios"] .cod-grande{color:var(--fg)}
+[data-pele="ios"] .cartao-cod{color:var(--sec)}
+[data-pele="ios"] .view.boas .boas-perg{color:var(--fg)}
+[data-pele="ios"] .selo-lista{padding:0 14px;border-radius:12px;background:var(--fill);color:var(--accent);font-size:15px;font-weight:600}
+[data-pele="ios"] .instala p,[data-pele="ios"] .cv-sub{color:var(--sec);font-size:15px}

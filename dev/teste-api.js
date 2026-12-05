@@ -10,8 +10,8 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const PORTA = 5199;
-const BASE = 'http://127.0.0.1:' + PORTA;
-const DADOS = path.join(os.tmpdir(), 'mercado-teste-' + process.pid + '.json');
+let BASE = 'http://127.0.0.1:' + PORTA;      // (o teste de migração sobe um segundo servidor e troca estes dois)
+let DADOS = path.join(os.tmpdir(), 'mercado-teste-' + process.pid + '.json');
 
 let passou = 0; let falhou = 0;
 function ok(cond, nome) {
@@ -27,14 +27,23 @@ function secao(t) { console.log('\n' + t); }
 const uuid = () => crypto.randomUUID();
 const hex8 = () => crypto.randomBytes(4).toString('hex');
 
+// POST /dev (o servidor sobe com --teste): relógio, Properties, falhas simuladas e limpeza de cache.
+const dev = corpo => fetch(BASE + '/dev', { method: 'POST', body: JSON.stringify(corpo || {}) }).then(x => x.json());
+let conta = {};        // contadores da última chamada (cabeçalho X-Dev-Conta): travas, Properties, cache, planilha
+let semTeto = true;    // os testes antigos importam mais cupons por hora do que uma casa pode: zera o teto a cada chamada
+// chave: undefined = 'dev' (a casa do dono); null = pedido sem 'k' (ação pública).
 async function api(corpo, chave) {
+  if (semTeto && (corpo.acao === 'confirmarCupom' || corpo.acao === 'lerCupom')) await dev({ cacheApaga: ':(cup|ler):' });
   const r = await fetch(BASE + '/api', {
     method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow',
-    body: JSON.stringify(Object.assign({ k: chave === undefined ? 'dev' : chave }, corpo)),
+    body: JSON.stringify(chave === null ? corpo : Object.assign({ k: chave === undefined ? 'dev' : chave }, corpo)),
   });
   ok(r.status === 200 && /application\/json/.test(r.headers.get('content-type') || ''), 'resposta HTTP 200 em JSON (' + (corpo.acao || '?') + ')');
+  try { conta = JSON.parse(r.headers.get('x-dev-conta') || '{}'); } catch (e) { conta = {}; }
   return r.json();
 }
+const mundo = () => JSON.parse(fs.readFileSync(DADOS, 'utf8'));
+const cabDe = id => JSON.parse(mundo().props[(id === '0' ? '' : id + ':') + 'cab'] || 'null');
 let v = 0;   // versão que "o celular" tem
 async function sync(quem, ops, versao) {
   const r = await api({ acao: 'sync', quem: quem, v: versao === undefined ? v : versao, ops: ops || [] });
@@ -45,9 +54,11 @@ const op = (t, campos) => Object.assign({ id: uuid(), t: t, em: Date.now() }, ca
 const acha = (estado, nome) => estado.itens.find(i => i.nome === nome);
 const porId = (estado, id) => estado.itens.find(i => i.id === id);
 
-function sobeServidor() {
+function sobeServidor(porta, dados, limpar) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [path.join(__dirname, 'servidor.js'), '--porta=' + PORTA, '--dados=' + DADOS, '--limpar'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const args = [path.join(__dirname, 'servidor.js'), '--porta=' + (porta || PORTA), '--dados=' + (dados || DADOS), '--teste'];
+    if (limpar !== false) args.push('--limpar');
+    const p = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let saida = '';
     const t = setTimeout(() => { p.kill(); reject(new Error('O servidor não subiu em 10 s.\n' + saida)); }, 10000);
     p.stdout.on('data', d => { saida += d; if (/Servidor pronto/.test(saida)) { clearTimeout(t); resolve({ p: p, saida: () => saida }); } });
@@ -68,12 +79,14 @@ async function testes(servidor) {
     igual(c, { u: 'http://localhost:' + PORTA + '/api', k: 'dev' }, 'código de conexão é base64url de {u,k}');
     const g = await fetch(BASE + '/api?api=1').then(x => x.json());
     ok(g.ok === true && g.app === 'mercado' && typeof g.v === 'number', 'GET ?api=1 devolve {ok, app:"mercado", v}');
-    // Abrir a URL do app da web no navegador (sem ?api): o app antigo só aparece com a chave.
+    // Abrir a URL do app da web no navegador (sem ?api): não existe mais página, nem com a chave.
     const pagina = q => fetch(BASE + '/api?pagina=1' + q).then(x => x.text());
-    const semChave = await pagina('');
-    ok(semChave === 'Mercado' && !/google\.script\.run/.test(semChave), 'doGet sem chave não entrega o app antigo (nem a lista)');
-    ok((await pagina('&k=errada')) === 'Mercado', 'doGet com chave errada também não');
-    ok(/google\.script\.run/.test(await pagina('&k=dev')), 'doGet com a chave certa entrega o app antigo');
+    ok((await pagina('')) === 'Mercado', 'doGet sem chave devolve só o texto "Mercado"');
+    ok((await pagina('&k=errada')) === 'Mercado', 'doGet com chave errada também');
+    const comChave = await pagina('&k=dev');
+    ok(comChave === 'Mercado' && !/<|google\.script\.run/.test(comChave), 'doGet com a chave certa também: o app antigo foi aposentado (nunca HTML)');
+    const cfg = await fetch(BASE + '/config.js').then(x => x.text());
+    ok(/export const API = "\/api";/.test(cfg), 'o servidor local entrega /config.js com o endereço da API');
     const fora = await fetch(BASE + '/..%2Fdev%2Fservidor.js');
     ok(fora.status === 403 || fora.status === 404, 'não serve arquivo fora da pasta app/');
   }
@@ -380,7 +393,7 @@ async function testes(servidor) {
 
   secao('Compra rápida');
   const cebola = acha(e, 'Cebola').id;
-  const prop = k => JSON.parse(fs.readFileSync(DADOS, 'utf8')).props[k];
+  const prop = k => { const c = cabDe('0'); return { listaModo: c.modo, comprasRapidas: c.rap }[k]; };   // campos do cabeçalho da casa
   r = await sync('Ana', [op('abrirLista'), op('marcar', { item: arroz, valor: true }), op('fecharLista')]);
   igual([r.estado.aberta, r.estado.modo], [false, 'completa'], 'lista fechada, modo normal');
   r = await sync('Ana', [op('abrirLista', { modo: 'rapida' })]);
@@ -803,11 +816,11 @@ async function testes(servidor) {
       const mais = []; for (let i = 0; i < 150; i++) mais.push(op('ajustar', { item: arroz, obs: 'x' + i }));
       r = await sync('Ana', mais);
     }
-    ok(r.ok && r.feitos.length === 150, 'mais de 300 ops no total: o registro de ops vistas não estoura');
+    ok(r.ok && r.feitos.length === 150, 'mais de 150 ops no total: o registro de ops vistas não estoura');
     const dados = JSON.parse(fs.readFileSync(DADOS, 'utf8'));
-    igual(dados.props.opsVistas.split(',').length, 300, 'guarda só os últimos 300 ids');
+    igual(dados.props.opsVistas.split(',').length, 150, 'guarda só os últimos 150 ids');
     ok(dados.props.opsVistas.split(',').every(x => /^[0-9a-f]{8}$/.test(x)), 'cada id guardado tem 8 caracteres');
-    igual(dados.props.esquemaApi, '3', 'migração das colunas marcada');
+    igual(JSON.parse(dados.props.cab).esqApi, '3', 'migração das colunas marcada (no cabeçalho da casa)');
     const compras = dados.abas.find(a => a.nome === 'Compras');
     ok(compras.linhas.slice(1).every(l => typeof l[7] === 'string'), 'chave do cupom gravada como texto');
     const itens = dados.abas.find(a => a.nome === 'Itens');
@@ -820,12 +833,878 @@ async function testes(servidor) {
   }
 }
 
+// =====================================================================
+// Casas (várias famílias), convites, chave e limites
+// =====================================================================
+
+const idemNovo = () => crypto.randomBytes(10).toString('hex');   // 20 letras e números, como o app gera
+const pub = corpo => api(corpo, null);                            // ação pública (sem chave)
+const em = (k, corpo) => api(corpo, k);                           // ação numa casa
+const syncEm = (k, quem, ops, versao) => api({ acao: 'sync', quem: quem, v: versao === undefined ? 0 : versao, ops: ops || [] }, k);
+const abasDe = id => mundo().abas.filter(a => a.nome.endsWith('_' + id));
+const registro = () => JSON.parse(mundo().props.casas || '[]');
+// Faz de conta que as casas foram criadas há dois dias (o teto é de 5 por 24 h).
+const envelhece = () => dev({ props: { casas: JSON.stringify(registro().map(c => Object.assign(c, { em: c.em - 2 * 86400000 }))) } });
+// Tudo o que é de uma casa: as Properties dela e as quatro abas.
+function foto(id) {
+  const m = mundo(); const pre = id === '0' ? '' : id + ':'; const suf = id === '0' ? '' : '_' + id;
+  const props = {}; ['cab', 'atividade', 'opsVistas', 'pendentes', 'convite'].forEach(n => { if ((pre + n) in m.props) props[n] = m.props[pre + n]; });
+  const abas = {}; ['Itens', 'Compras', 'CompraItens', 'Apelidos'].forEach(n => { abas[n] = m.abas.find(a => a.nome === n + suf); });
+  return JSON.stringify({ props: props, abas: abas });
+}
+// Link de cupom com chave deste mês (não é "cupom de meses atrás").
+const AAMM = (() => { const d = new Date(); return String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0'); })();
+const urlCupom = n => 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=26' + AAMM + String(n).padStart(38, '0') + '|2|1|1|ABCDEF';
+const MSG_CONVITE = 'Esse convite não vale mais. Peça outro a quem convidou você.';
+const naPlanilha = id => abasDe(id).reduce((l, a) => l.concat(a.linhas.reduce((x, r) => x.concat(r), [])), []);
+const semFormula = id => naPlanilha(id).every(c => typeof c !== 'string' || !/^[=+\-@\t\r\n]/.test(c));
+
+async function testesCasas() {
+  let r; let e;
+  const CODIGO = fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'Codigo.gs'), 'utf8');
+
+  secao('Casa do dono: cabeçalho e campos novos');
+  {
+    const m = mundo(); const c = JSON.parse(m.props.cab);
+    ok(c.k === 'dev' && c.v === v && Array.isArray(c.pes) && c.esq === '3' && typeof c.hv === 'number', 'a Property cab guarda chave, versão, versão do histórico, esquema e pessoas');
+    igual(m.props.chaveApi, 'dev', 'a Property antiga chaveApi continua onde estava');
+    ok(!['versao', 'histV', 'lista', 'listaModo', 'pessoas', 'secoesOrdem', 'comprasRapidas', 'esquema', 'esquemaApi'].some(n => n in m.props), 'nada mais é gravado nas Properties antigas');
+    r = await api({ acao: 'ping', quem: 'Ana' });
+    igual([r.ok, r.c, r.casa], [true, '0', { id: '0', nome: 'Nossa lista' }], 'ping diz de que casa é a resposta');
+    r = await sync('Ana', [], 0);
+    igual([r.c, r.estado.casa], ['0', { id: '0', nome: 'Nossa lista' }], 'sync leva "c" e o estado leva "casa"');
+    r = await sync('Ana', []);
+    igual([r.c, r.estado], ['0', undefined], 'o poll leve também leva "c"');
+    r = await sync('Ana', [op('nomeLista', { nome: '  =Casa da Ana e do Zé, com um nome comprido demais ' })]);
+    igual(r.estado.casa.nome, 'Casa da Ana e do Zé, com um no', 'op nomeLista: nome da lista aparado em 30 e sem "=" na frente');
+    r = await sync('Ana', [op('nomeLista', { nome: '   ' })]);
+    igual(r.estado.casa.nome, 'Casa da Ana e do Zé, com um no', 'nome vazio não apaga o nome da lista');
+  }
+
+  secao('Estáticos: o que o Codigo.gs expõe');
+  {
+    const semCom = CODIGO.split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
+    const vezes = t => semCom.split(t).length - 1;
+    ok(!/HtmlService|google\.script/.test(CODIGO), 'não há HtmlService nem google.script no Codigo.gs');
+    ok(!fs.existsSync(path.join(__dirname, '..', 'apps-script', 'App.html')), 'o App.html saiu do repositório');
+    const topo = [...CODIGO.matchAll(/^function ([A-Za-z0-9_]+)\s*\(([^)]*)\)/gm)];
+    const publicas = topo.filter(m => !m[1].endsWith('_'));
+    const EDITOR = ['abrirCriacao', 'apagarCasa', 'casasParadas', 'conferir', 'conviteDeSocorro', 'criarCasaPeloEditor', 'desfazerCab',
+      'fecharCriacao', 'gerarChave', 'listarCasas', 'reconstruirCasas', 'trocarChave'];
+    igual(publicas.map(m => m[1]).sort(), ['doGet', 'doPost'].concat(EDITOR).sort(), 'funções sem "_" no fim: só doGet, doPost e as de editor (lista fechada)');
+    const corpo = nome => {
+      const i = CODIGO.indexOf('\nfunction ' + nome + '(') + 1; const fimLinha = CODIGO.indexOf('\n', i);
+      const linha = CODIGO.slice(i, fimLinha);
+      return /\}\s*$/.test(linha) ? linha : CODIGO.slice(i, CODIGO.indexOf('\n}', i) + 2);
+    };
+    ok(publicas.filter(m => EDITOR.includes(m[1])).every(m => m[2].trim() === ''), 'as funções de editor não recebem argumento');
+    igual(EDITOR.filter(n => /\breturn\s+[^;\s}]/.test(corpo(n))), [], 'as funções de editor não devolvem valor');
+    igual([vezes('getSheetByName('), vezes('getScriptProperties()'), vezes('getScriptCache()')], [1, 1, 1], 'aba, Properties e cache só por um ajudante cada (aba_, loja_, cache_)');
+    igual([vezes("'pres:'"), vezes("'retrato:'")], [1, 1], 'as chaves de cache de presença e de retrato só nascem nos ajudantes que põem a casa na frente');
+    igual([vezes('getScriptLock()'), vezes('getUserLock()')], [2, 1], 'as travas só são pegas em comTravaCasa_ e comTravaPub_');
+    igual([vezes('.getProperties()'), vezes('.getKeys()'), vezes('setProperties(')], [1, 1, 0], 'a loja inteira só é lida na criação de casa e em reconstruirCasas(); nunca setProperties');
+  }
+
+  secao('confirmarCupom em lote (casa do dono)');
+  {
+    const lote = (tag, n) => Array.from({ length: n }, (_, i) => ({ nomeCupom: 'LOTE ' + tag + ' ' + i, acao: i % 2 ? 'so' : 'novo', nome: 'Lote ' + tag + ' ' + i, secao: 'Outros', qtd: 1, un: 'un', unit: 1.5, total: 1.5 }));
+    const antes = (await sync('Ana', [], 0)).estado.itens.length;
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: { mercado: 'Lote', total: 15.01 }, decisoes: lote('a', 10), opc: { soHistorico: true } });
+    const c10 = conta.planilhaNaTrava;
+    ok(r.ok && r.estado.itens.length === antes + 5, 'cupom com 10 decisões: 5 itens novos');
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: { mercado: 'Lote', total: 225.02 }, decisoes: lote('b', 150), opc: { soHistorico: true } });
+    const c150 = conta.planilhaNaTrava;
+    ok(r.ok && r.estado.itens.length === antes + 80, 'cupom com 150 decisões: 75 itens novos');
+    ok(c10 > 0 && c10 === c150, 'as chamadas à planilha dentro da trava não crescem com o cupom (' + c10 + ' com 10 decisões, ' + c150 + ' com 150)');
+    const h = await api({ acao: 'historico', quem: 'Ana' });
+    const cb = h.compras.find(c => c.total === 225.02);
+    igual([cb && cb.itens, h.itens.filter(i => cb && i.c === cb.id).length], [150, 150], 'os 150 produtos estão no histórico');
+    v = r.v;
+  }
+
+  secao('Criar casa');
+  const idemA = idemNovo(); const idemB = idemNovo();
+  r = await pub({ acao: 'criarCasa', quem: 'Ana', idem: idemA });
+  ok(r.ok === true && /^[a-z2-9]{6}\.[0-9a-f]{32}$/.test(r.k) && r.v === 1, 'criarCasa (sem chave) devolve k no formato id.segredo e v 1');
+  const A = { id: r.casa.id, k: r.k };
+  igual(r.casa, { id: A.id, nome: 'Lista de Ana' }, 'a lista se chama "Lista de <nome>"');
+  ok(r.k.indexOf(A.id + '.') === 0 && !('estado' in r), 'o id da casa é o começo da chave; o estado vem pelo primeiro sync');
+  igual([conta.travaCasa, conta.travaPub > 0], [0, true], 'criarCasa não pega a trava de casa (só a pública)');
+  {
+    const abas = abasDe(A.id); const tam = n => { const a = abas.find(x => x.nome === n + '_' + A.id); return a ? [a.maxL, a.maxC, a.linhas[0].length] : null; };
+    igual(abas.map(a => a.nome).sort(), ['Apelidos', 'CompraItens', 'Compras', 'Itens'].map(n => n + '_' + A.id).sort(), 'as 4 abas da casa existem, com o sufixo _<id>');
+    igual([tam('Itens'), tam('Compras'), tam('CompraItens'), tam('Apelidos')], [[100, 13, 13], [50, 11, 11], [50, 10, 10], [50, 2, 2]], 'as abas nascem cortadas (100 e 50 linhas, só as colunas do cabeçalho)');
+    const c = cabDe(A.id);
+    igual([c.v, c.hv, c.lista, c.modo, c.pes, c.nome, c.esqApi], [1, 0, 'aberta', 'rapida', ['Ana'], 'Lista de Ana', '3'], 'cabeçalho inicial da casa');
+    igual(registro().filter(x => x.id === A.id).map(x => [x.ok, x.idem]), [[1, idemA]], 'a casa entra no registro como pronta, com o idem');
+  }
+  r = await syncEm(A.k, 'Ana', [], 0); e = r.estado;
+  ok(r.ok && e.aberta === true && e.modo === 'rapida' && e.itens.length === 48, 'primeiro sync: lista aberta em modo rápido, com 48 itens de sugestão');
+  ok(e.itens.every(i => i.qtd === 0 && i.padrao === 0 && !i.pego && /^[0-9a-f]{8}$/.test(i.id) && e.secoes.includes(i.secao)), 'todos com quantidade 0 e costume 0');
+  igual([r.c, e.casa, e.v, Object.keys(e.presenca), e.atividade.length, e.ultima], [A.id, { id: A.id, nome: 'Lista de Ana' }, 1, ['Ana'], 0, null], 'estado da casa nova');
+  ok(!e.itens.some(i => /Danone|Bob|Vanish|Maragogi/.test(i.nome)), 'o catálogo da casa nova não tem as marcas da casa do dono');
+  {
+    const antes = JSON.stringify([mundo().props.casas, mundo().abas.length]);
+    for (const ruim of [undefined, '', 'curto', '!!!!!!!!!!!!!!!!!!!!', 'a'.repeat(41), { x: 1 }]) {
+      r = await pub({ acao: 'criarCasa', quem: 'Ana', idem: ruim });
+      ok(r.ok === false && r.codigo === 'erro' && /Atualize o app/.test(r.erro) && conta.propsLe === 0, 'criarCasa sem idem válido é recusado sem ler nada: ' + JSON.stringify(ruim));
+    }
+    r = await pub({ acao: 'criarCasa', quem: '   ', idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro], [false, 'erro', 'Escreva seu nome primeiro.'], 'criarCasa sem nome');
+    igual(JSON.stringify([mundo().props.casas, mundo().abas.length]), antes, 'nada foi criado');
+    r = await pub({ acao: 'criarCasa', quem: 'Outro nome', idem: idemA });
+    igual([r.ok, r.k, r.casa.id], [true, A.k, A.id], 'o mesmo idem depois de pronto devolve a mesma casa');
+    igual(JSON.stringify([mundo().props.casas, mundo().abas.length]), antes, 'e não cria a segunda');
+  }
+  r = await pub({ acao: 'criarCasa', quem: 'Bia', nomeLista: ' =Casa da praia ', idem: idemB });
+  const B = { id: r.casa && r.casa.id, k: r.k };
+  igual([r.ok, r.casa && r.casa.nome, B.id !== A.id], [true, 'Casa da praia', true], 'segunda casa, com nome escolhido (sem "=" na frente)');
+
+  secao('Criar casa: criação que cai no meio, reserva e limites');
+  let F;
+  {
+    const idemX = idemNovo();
+    await dev({ falhar: { ponto: 'insertSheet', n: 3, morre: true } });
+    r = await pub({ acao: 'criarCasa', quem: 'Caio', idem: idemX });
+    const morta = registro().find(c => c.idem === idemX);
+    ok(r.ok === false && !!morta && morta.ok === 0 && abasDe(morta.id).length === 2 && !mundo().props[morta.id + ':cab'], 'execução que cai na 3ª aba: fica a reserva (ok:0), duas abas e nenhum cabeçalho');
+    const nAbas = mundo().abas.length; const nReg = registro().length;
+    r = await pub({ acao: 'criarCasa', quem: 'Caio', idem: idemX });
+    igual([r.ok, r.codigo, /Ainda estou criando/.test(r.erro)], [false, 'pendente', true], 'o mesmo idem com a criação parada no meio → "pendente"');
+    igual([mundo().abas.length, registro().length, conta.travaCasa], [nAbas, nReg, 0], 'e não cria a segunda');
+    await dev({ avanca: 11 * 60000 });
+    r = await pub({ acao: 'criarCasa', quem: 'Dora', idem: idemNovo() });
+    ok(r.ok === true, '11 minutos depois, outra pessoa cria a casa dela');
+    ok(!registro().some(c => c.id === morta.id) && abasDe(morta.id).length === 0 && !Object.keys(mundo().props).some(k => k.indexOf(morta.id + ':') === 0), 'a reserva morta some na criação seguinte, com abas e Properties');
+
+    const idemY = idemNovo();
+    await dev({ falhar: { ponto: 'setProperty:casas', n: 2, morre: true } });
+    r = await pub({ acao: 'criarCasa', quem: 'Edu', idem: idemY });
+    const y = registro().find(c => c.idem === idemY);
+    ok(r.ok === false && !!y && y.ok === 0 && !!mundo().props[y.id + ':cab'] && abasDe(y.id).length === 4, 'execução que cai depois de gravar o cabeçalho: reserva ok:0, mas a casa existe');
+    r = await pub({ acao: 'criarCasa', quem: 'Edu', idem: idemY });
+    ok(r.ok === true && r.casa.id === y.id && r.k.indexOf(y.id + '.') === 0, 'o mesmo idem recebe essa casa');
+    await dev({ avanca: 11 * 60000 });
+    const idemF = idemNovo();
+    r = await pub({ acao: 'criarCasa', quem: 'Fabi', idem: idemF });
+    F = { id: r.casa && r.casa.id, k: r.k };
+    ok(r.ok === true && registro().find(c => c.id === y.id).ok === 1 && abasDe(y.id).length === 4 && !!mundo().props[y.id + ':cab'], 'reserva ok:0 cuja casa já tem cabeçalho é corrigida para pronta, não apagada');
+
+    // A, B, Dora, Edu e Fabi: cinco casas em menos de 24 h.
+    const antes = JSON.stringify([registro().map(c => c.id), mundo().abas.length]);
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro, conta.travaCasa], [false, 'limite', 'Muitas listas foram criadas hoje. Tente de novo amanhã.', 0], 'a 6ª criação em 24 h → "limite"');
+    await envelhece();
+    await dev({ props: { criacao: 'fechada' } });
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, /Peça um convite/.test(r.erro)], [false, 'fechado', true], 'criacao = "fechada" → "fechado"');
+    await dev({ props: { criacao: null }, ocupar: 'user' });
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, /ocupado/.test(r.erro), conta.travaCasa], [false, 'erro', true, 0], 'trava pública ocupada: pede para tentar de novo, sem esperar e sem a trava de casa');
+    const cheio = {}; for (let i = 0; i < 45; i++) cheio['enchimento' + i] = 'x'.repeat(9000);
+    await dev({ props: cheio });
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, /não há vaga/.test(r.erro), conta.propsLeTudo], [false, 'limite', true, 1], 'Properties acima de 400 KB → "limite"');
+    Object.keys(cheio).forEach(k => { cheio[k] = null; });
+    await dev({ props: cheio });
+    // O teto conta BYTES: 135 mil letras de 3 bytes são 405 KB (contando letras, passariam).
+    for (let i = 0; i < 45; i++) cheio['enchimento' + i] = '中'.repeat(3000);
+    await dev({ props: cheio });
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, /não há vaga/.test(r.erro)], [false, 'limite', true], 'Properties acima de 400 KB em bytes (texto com letras de 3 bytes) → "limite"');
+    Object.keys(cheio).forEach(k => { cheio[k] = null; });
+    await dev({ props: cheio });
+    const guardado = mundo().props.casas;
+    await dev({ props: { casas: JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ id: 'aaaa' + 'bcdefghj'[i % 8] + 'bcdefghj'[Math.floor(i / 8)], em: 1, ok: 1 }))) } });
+    r = await pub({ acao: 'criarCasa', quem: 'Gabi', idem: idemNovo() });
+    igual([r.ok, r.codigo, /não há vaga/.test(r.erro), conta.propsLeTudo], [false, 'limite', true, 0], 'com 40 casas no registro, a 41ª → "limite" (antes de ler a loja inteira)');
+    await dev({ props: { casas: guardado } });
+    igual(JSON.stringify([registro().map(c => c.id), mundo().abas.length]), antes, 'nenhuma dessas recusas criou casa');
+  }
+
+  secao('Fórmulas: nada do aparelho vira fórmula na planilha');
+  {
+    r = await syncEm(F.k, 'Fabi', [], 0);
+    const itF = r.estado.itens;
+    const ruins = [
+      { nomeCupom: '=CUPOM1', acao: 'novo', nome: '=HYPERLINK("http://x";"y")', secao: '=1+1', qtd: '=2', un: '=un', unit: '+3', total: '@4' },
+      { nomeCupom: '+CUPOM2', acao: 'novo', nome: '@SUM(A1)', secao: 'Frutas', qtd: 2, un: 'kg', unit: 3.5, total: 7 },
+      { nomeCupom: '-CUPOM3', acao: 'so', nome: '-10+20', secao: '+x', qtd: {}, un: 'un', unit: [], total: null },
+      { nomeCupom: '@CUPOM4', acao: 'item', itemId: '=' + itF[0].id, qtd: '-1', un: 'un', unit: '=1', total: '+2' },
+      { nomeCupom: '\t=CUPOM5', acao: '=novo', nome: '\r\n =cmd|x', secao: 'Outros', qtd: 1, un: 'un', unit: 1, total: 1 },
+      null, 'texto', 7,
+    ];
+    r = await em(F.k, { acao: 'confirmarCupom', quem: 'Fabi', nota: { mercado: '=IMPORTXML("http://x";"//a")', total: '=99', chave: '=1+1', data: '=HOJE()', url: '=u' }, decisoes: ruins, opc: { substituirId: '=x', soHistorico: true, tipo: '=mes' } });
+    ok(r.ok === true, 'confirmarCupom com campos começando por "=", "+", "-" e "@" é aceito…');
+    ok(semFormula(F.id), '…e nenhuma célula gravada começa por esses caracteres');
+    const m = mundo(); const ci = m.abas.find(a => a.nome === 'CompraItens_' + F.id).linhas.slice(1); const co = m.abas.find(a => a.nome === 'Compras_' + F.id).linhas.slice(1);
+    igual(ci.length, 5, 'só as 5 decisões que são objetos entram');
+    ok(ci.every(l => typeof l[5] === 'number' && typeof l[7] === 'number' && typeof l[8] === 'number') && typeof co[0][3] === 'number', 'quantidade, preço e total são números');
+    igual([ci.map(l => l[3]).slice(0, 3), ci.map(l => l[4]), co[0][2], co[0][7]], [['HYPERLINK("http://x";"y")', 'SUM(A1)', '10+20'], ['Outros', 'Frutas', 'Outros', itF[0].secao, 'Outros'], 'IMPORTXML("http://x";"//a")', ''],
+      'nomes sem o sinal na frente; seção fora da lista vira "Outros" (ou a adivinhada); chave que não tem 44 dígitos não é gravada');
+    r = await syncEm(F.k, '=Zé', [op('abrirLista'), op('ajustar', { item: itF[1].id, qtd: 1 }), op('marcar', { item: itF[1].id, valor: true }), op('nomeLista', { nome: '@Casa da Fabi' })]);
+    igual([porId(r.estado, itF[1].id).por, r.estado.casa.nome, Object.keys(r.presenca).includes('Zé')], ['Zé', 'Casa da Fabi', true], 'nome da pessoa e nome da lista também');
+    r = await syncEm(F.k, '+Zé', [op('finalizar', { compra: hex8(), info: { data: ['2026-01-01'], mercado: '=SOMA(1)', total: '=5' } })]);
+    igual([r.estado.ultima.mercado, r.estado.ultima.total, /^\d{4}-\d{2}-\d{2}$/.test(r.estado.ultima.data)], ['SOMA(1)', 0, true], 'finalizar: mercado limpo, total numérico e data conferida');
+    ok(semFormula(F.id), 'depois de tudo isso a planilha da casa continua sem nenhuma célula que comece por "=", "+", "-" ou "@"');
+
+    const muitas = Array.from({ length: 151 }, (_, i) => ({ nomeCupom: 'PROD ' + i, acao: 'so', nome: 'Prod ' + i, secao: 'Outros', qtd: 1, un: 'un', unit: 1, total: 1 }));
+    r = await em(F.k, { acao: 'confirmarCupom', quem: 'Fabi', nota: { mercado: 'Grande', total: 151 }, decisoes: muitas, opc: { soHistorico: true } });
+    const h = await em(F.k, { acao: 'historico', quem: 'Fabi' });
+    const cg = h.compras.find(c => c.mercado === 'Grande');
+    igual([r.ok, cg && cg.itens, h.itens.filter(i => cg && i.c === cg.id).length], [true, 150, 150], 'cupom com 151 decisões é cortado em 150');
+    ok(abasDe(F.id).find(a => a.nome === 'CompraItens_' + F.id).maxL >= 156, 'a aba cortada (50 linhas) cresce sem erro quando a compra passa das linhas iniciais');
+    const grande = await fetch(BASE + '/api', { method: 'POST', body: JSON.stringify({ k: 'dev', acao: 'ping', x: 'a'.repeat(200001) }) }).then(x => x.json());
+    igual([grande.ok, grande.codigo, grande.erro], [false, 'erro', 'Pedido grande demais.'], 'corpo acima de 200.000 caracteres é recusado');
+    const comprida = urlCupom(1).split('|')[0] + '&x=' + 'a'.repeat(400);
+    r = await em(F.k, { acao: 'lerCupom', quem: 'Fabi', url: comprida });
+    ok(r.ok === false && r.codigo === 'erro' && /não parece/.test(r.erro), 'link de cupom com mais de 400 caracteres é recusado');
+    r = await syncEm(F.k, 'Fabi', [op('guardarCupom', { url: comprida })]);
+    igual(r.estado.pendentes.length, 0, 'e não fica guardado como pendente');
+  }
+
+  secao('Limites por casa');
+  {
+    semTeto = false;
+    await dev({ cacheApaga: ':(cup|ler):' });
+    const um = i => ({ nota: { mercado: 'Teto', total: 1000 + i }, decisoes: [{ nomeCupom: 'TETO ' + i, acao: 'so', nome: 'Teto', secao: 'Outros', qtd: 1, un: 'un', unit: 1, total: 1 }], opc: { soHistorico: true } });
+    let boas = 0;
+    const comChave = Object.assign(um(0), { nota: { mercado: 'Teto', total: 1000, chave: '26' + AAMM + '9'.repeat(38) } });
+    r = await em(F.k, Object.assign({ acao: 'confirmarCupom', quem: 'Fabi' }, comChave)); if (r.ok) boas++;
+    for (let i = 0; i < 12; i++) {
+      r = await em(F.k, Object.assign({ acao: 'confirmarCupom', quem: 'Fabi' }, comChave));
+      if (i === 11) igual([r.ok, r.erro], [false, 'Esse cupom já foi importado.'], '12 tentativas com um cupom já importado são recusadas pelo motivo certo');
+    }
+    for (let i = 1; i < 10; i++) { r = await em(F.k, Object.assign({ acao: 'confirmarCupom', quem: 'Fabi' }, um(i))); if (r.ok) boas++; }
+    igual(boas, 10, '10 cupons importados na mesma hora (as tentativas recusadas não gastam o teto)');
+    r = await em(F.k, Object.assign({ acao: 'confirmarCupom', quem: 'Fabi' }, um(10)));
+    igual([r.ok, r.codigo, r.erro], [false, 'erro', 'Muitos cupons importados agora. Tente daqui a uma hora.'], 'o 11º confirmarCupom na mesma hora é recusado');
+    r = await em(A.k, Object.assign({ acao: 'confirmarCupom', quem: 'Ana' }, um(11)));
+    ok(r.ok === true, 'o teto é por casa: outra casa importa normalmente');
+    boas = 0;
+    for (let i = 0; i < 12; i++) { r = await api(Object.assign({ acao: 'confirmarCupom', quem: 'Ana' }, um(20 + i))); if (r.ok) boas++; }
+    igual(boas, 12, 'a casa do dono não tem teto por hora: 12 cupons antigos seguidos entram');
+    v = r.v;
+    boas = 0;
+    for (let i = 0; i < 30; i++) { r = await em(F.k, { acao: 'lerCupom', quem: 'Fabi', url: urlCupom(700 + i) }); if (r.ok) boas++; }
+    igual(boas, 30, '30 cupons lidos no dia');
+    r = await em(F.k, { acao: 'lerCupom', quem: 'Fabi', url: urlCupom(731) });
+    ok(r.ok === false && /Muitos cupons lidos hoje/.test(r.erro), 'o 31º lerCupom do dia é recusado');
+    semTeto = true;
+
+    r = await syncEm(F.k, 'Fabi', [], 0);
+    let falta = 400 - r.estado.itens.length;
+    while (falta > 0) {
+      const n = Math.min(falta, 180); const ops = [];
+      for (let i = 0; i < n; i++) ops.push(op('salvarItem', { item: hex8(), d: { nome: 'Item ' + falta + ' ' + i, secao: 'Outros', padrao: 0, un: 'un' } }));
+      r = await syncEm(F.k, 'Fabi', ops); falta -= n;
+    }
+    igual([r.estado.itens.length, r.avisos.length], [400, 0], 'a lista chega a 400 itens');
+    const demais = op('salvarItem', { item: hex8(), d: { nome: 'Demais', secao: 'Outros', padrao: 1, un: 'un' } });
+    r = await syncEm(F.k, 'Fabi', [demais]);
+    igual([r.estado.itens.length, r.avisos], [400, [{ op: demais.id, item: '', msg: 'A lista chegou ao limite de itens.' }]], 'o 401º item vira aviso');
+    ok(abasDe(F.id).find(a => a.nome === 'Itens_' + F.id).maxL >= 401, 'a aba Itens (100 linhas) cresceu para caber os 400');
+    const guarda = []; for (let i = 0; i < 9; i++) guarda.push(op('guardarCupom', { url: urlCupom(800 + i) }));
+    r = await syncEm(F.k, 'Fabi', guarda);
+    igual(r.estado.pendentes.length, 8, 'o 9º cupom pendente é ignorado');
+
+    // Orçamento de Properties da casa: nada do que o aparelho manda faz a casa passar de 10 KB.
+    const zh = '中';
+    const bytesCasa = id => Object.keys(mundo().props).filter(k => k.indexOf(id + ':') === 0).reduce((t, k) => t + Buffer.byteLength(k + mundo().props[k], 'utf8'), 0);
+    r = await syncEm(F.k, 'Fabi', guarda.map(g => op('descartarPendente', { url: g.url })));
+    igual(r.estado.pendentes.length, 0, '(espera de cupons vazia)');
+    const u0 = urlCupom(820);
+    r = await syncEm(F.k, 'Fabi', [op('guardarCupom', { url: u0 + '&x=' + zh.repeat(50) }), op('guardarCupom', { url: u0 + '&x="a"' }), op('guardarCupom', { url: u0 + '&x=a\\b' }), op('guardarCupom', { url: u0 + '&x=é' })]);
+    igual(r.estado.pendentes.length, 0, 'link com letra de fora (ideograma, acento, aspas, barra invertida) não fica guardado');
+    r = await em(F.k, { acao: 'lerCupom', quem: 'Fabi', url: u0 + '&x=' + zh });
+    ok(r.ok === false && /não parece/.test(r.erro), 'nem é lido');
+    const longo = i => { const u = urlCupom(830 + i) + '&x='; return u + 'a'.repeat(390 - u.length); };
+    r = await syncEm(F.k, 'Fabi', [0, 1, 2, 3, 4, 5, 6, 7].map(i => op('guardarCupom', { url: longo(i) })));
+    igual(r.estado.pendentes.length, 5, 'links de 390 letras: a espera aceita 5 (2000 letras de link ao todo)');
+    {
+      const ops = [];
+      r.estado.itens.slice(0, 30).forEach((it, i) => {
+        ops.push(op('salvarItem', { item: it.id, d: { nome: zh.repeat(58) + String(i).padStart(2, '0'), secao: 'Outros', padrao: 1, un: 'un', qtd: 1 } }));
+        ops.push(op('falta', { item: it.id, valor: true }));
+      });
+      ops.push(op('nomeLista', { nome: zh.repeat(40) }));
+      r = await syncEm(F.k, zh.repeat(30), ops);
+      const ativ = mundo().props[F.id + ':atividade'];
+      igual([r.ok, r.feitos.length, Buffer.byteLength(ativ, 'utf8') <= 3000, r.estado.atividade.length >= 10, r.estado.atividade[0].q, r.estado.casa.nome],
+        [true, 61, true, true, zh.repeat(20), zh.repeat(30)], 'atividade com nomes de 3 bytes por letra: a Property fica em 3000 bytes (guarda as ' + r.estado.atividade.length + ' mais recentes)');
+      const cvF = await em(F.k, { acao: 'convidar', quem: zh.repeat(20) });
+      for (let i = 0; i < 10; i++) await pub({ acao: 'entrar', quem: zh.repeat(19) + i, convite: cvF.convite, idem: 'A'.repeat(38) + String(i).padStart(2, '0') });
+      igual([cabDe(F.id).pes.length, JSON.parse(mundo().props[F.id + ':convite']).ap.length], [8, 10], '(8 nomes e 10 aparelhos de 40 letras)');
+      const total = bytesCasa(F.id);
+      ok(total < 10240, 'casa cheia do pior texto possível: ' + total + ' bytes de Properties (orçamento de 10 KB por casa; 41 casas cabem nos 500 KB)');
+      r = await syncEm(F.k, 'Fabi', [op('ajustar', { item: r.estado.itens[0].id, qtd: 2 })]);
+      ok(r.ok && r.feitos.length === 1, 'e a casa continua gravando normalmente');
+    }
+  }
+
+  secao('Teto do histórico nas casas criadas pelo app');
+  {
+    const linhasDe = (id, aba) => abasDe(id).find(a => a.nome === aba + '_' + id).linhas.slice(1).filter(l => l[0] !== '' && l[0] != null);
+    await envelhece();
+    r = await pub({ acao: 'criarCasa', quem: 'Hélio', idem: idemNovo() });
+    const H = { id: r.casa.id, k: r.k };
+    r = await syncEm(H.k, 'Hélio', [], 0);
+    const it = r.estado.itens[0];
+    r = await syncEm(H.k, 'Hélio', [op('salvarItem', { item: it.id, d: { nome: it.nome, secao: it.secao, padrao: 1, un: 'un', qtd: 1, preco: 2 } })]);
+    const dia = i => new Date(Date.UTC(2023, 0, 1) + i * 86400000).toISOString().slice(0, 10);
+    const ids = []; let pedidos = 0;
+    for (let i = 0; i < 600; ) {
+      const ops = [];
+      for (let j = 0; j < 66 && i < 600; j++, i++) { const c = hex8() + hex8(); ids.push(c); ops.push(op('abrirLista'), op('marcar', { item: it.id, valor: true }), op('finalizar', { compra: c, info: { data: dia(i), mercado: 'M', total: 2 } })); }
+      r = await syncEm(H.k, 'Hélio', ops); pedidos++;
+    }
+    igual([r.ok, linhasDe(H.id, 'Compras').length, linhasDe(H.id, 'CompraItens').length], [true, 600, 600], '600 compras finalizadas: todas no histórico (' + pedidos + ' pedidos)');
+    const hvAntes = cabDe(H.id).hv;
+    const c601 = hex8() + hex8();
+    r = await syncEm(H.k, 'Hélio', [op('abrirLista'), op('marcar', { item: it.id, valor: true }), op('finalizar', { compra: c601, info: { data: dia(600), mercado: 'M', total: 2 } })]);
+    let comp = linhasDe(H.id, 'Compras').map(l => String(l[0]));
+    igual([r.ok, r.avisos.length, comp.length, linhasDe(H.id, 'CompraItens').length], [true, 0, 540, 540], 'a 601ª compra entra sem aviso e as mais antigas saem: ficam 540 (90% do teto), com os produtos delas');
+    igual([comp.includes(c601), comp.includes(ids[599]), comp.includes(ids[61]), comp.includes(ids[60]), comp.includes(ids[0])], [true, true, true, false, false], 'saem as 61 mais antigas pela data; a que acabou de entrar fica');
+    ok(cabDe(H.id).hv > hvAntes, 'a versão do histórico sobe (os celulares buscam de novo)');
+    const h = await em(H.k, { acao: 'historico', quem: 'Hélio' });
+    igual([h.ok, h.compras.length, h.itens.length, h.itens.every(x => comp.includes(x.c))], [true, 540, 540, true], 'o histórico que o app recebe está inteiro: nenhum produto de compra que saiu');
+
+    // Produtos (CompraItens) e apelidos: cupons de 150 produtos, cada um com um nome de cupom novo.
+    const cupom = i => ({ acao: 'confirmarCupom', quem: 'Hélio', nota: { mercado: 'Cheio', total: 5000 + i, data: '2026-01-' + String(1 + (i % 28)).padStart(2, '0') },
+      decisoes: Array.from({ length: 150 }, (_, j) => ({ nomeCupom: 'PRODUTO ' + i + ' X ' + j, acao: 'item', itemId: it.id, qtd: 1, un: 'un', unit: 1, total: 1 })), opc: { soHistorico: true } });
+    let maxCI = 0; let maxAp = 0; let todas = true;
+    for (let i = 0; i < 40; i++) {
+      r = await em(H.k, cupom(i)); if (!r.ok) todas = false;
+      maxCI = Math.max(maxCI, linhasDe(H.id, 'CompraItens').length); maxAp = Math.max(maxAp, linhasDe(H.id, 'Apelidos').length);
+    }
+    comp = linhasDe(H.id, 'Compras');
+    const ci = linhasDe(H.id, 'CompraItens');
+    igual([todas, maxCI <= 6000, maxAp <= 2000, ci.length <= 6000, ci.every(l => comp.some(c => String(c[0]) === String(l[0])))], [true, true, true, true, true],
+      '40 cupons de 150 produtos (6 mil linhas a mais): CompraItens nunca passa de 6000 linhas e Apelidos nunca passa de 2000 (máximos vistos: ' + maxCI + ' e ' + maxAp + ')');
+    igual([comp.some(c => c[2] === 'M'), String(comp[comp.length - 1][3])], [false, '5039'], 'saíram as compras de 2023; o último cupom está lá');
+    const abas = abasDe(H.id); const celulas = abas.reduce((t, a) => t + a.maxL * a.maxC, 0);
+    ok(celulas < 100000, 'a casa inteira ocupa ' + celulas + ' células da planilha (40 casas assim ficam longe dos 10 milhões)');
+    const ap = linhasDe(H.id, 'Apelidos');
+    ok(ap.some(l => l[0] === 'PRODUTO 39 X 149') && !ap.some(l => l[0] === 'PRODUTO 0 X 0'), 'nos apelidos ficam os aprendidos por último');
+    r = await em(H.k, { acao: 'lerCupom', quem: 'Hélio', url: urlCupom(990) });
+    ok(r.ok === true, 'e a casa continua lendo cupom normalmente');
+  }
+
+  secao('Isolamento entre casas');
+  let itA;
+  {
+    r = await syncEm(A.k, 'Ana', [], 0); itA = r.estado.itens;
+    const fechaA = op('fecharLista');
+    r = await syncEm(A.k, 'Ana', [op('ajustar', { item: itA[0].id, qtd: 2, preco: 5 }), op('marcar', { item: itA[0].id, valor: true }), fechaA]);
+    ok(r.estado.aberta === false, '(preparo: a casa A fechou a lista com um item no carrinho; o servidor guardou o retrato)');
+    const f0 = foto('0'); const fA = foto(A.id); const hv = id => cabDe(id).hv;
+    const hv0 = hv('0'); const hvA = hv(A.id); const hvB = hv(B.id);
+
+    r = await syncEm(B.k, 'Bia', [], 0); const itB = r.estado.itens;
+    const novoB = hex8(); const compraB = hex8();
+    r = await syncEm(B.k, 'Bia', [op('ajustar', { item: itB[0].id, qtd: 2, preco: 4, obs: 'x' }), op('marcar', { item: itB[0].id, valor: true }), op('falta', { item: itB[1].id, valor: true }),
+      op('salvarItem', { item: novoB, d: { nome: 'Pilha', secao: 'Outros', padrao: 1, un: 'un', qtd: 1 } }), op('remover', { item: itB[2].id }), op('secoes', { ordem: ['Frutas'] }),
+      op('nomeLista', { nome: 'Praia' }), op('guardarCupom', { url: urlCupom(901) }), op('descartarPendente', { url: urlCupom(901) }), op('guardarCupom', { url: urlCupom(902) })]);
+    e = r.estado;
+    igual([e.casa, e.itens.length, porId(e, itB[0].id).por, e.secoes[0], e.pendentes.length, r.c], [{ id: B.id, nome: 'Praia' }, 48, 'Bia', 'Frutas', 1, B.id], 'a casa B faz de tudo na lista dela');
+    r = await syncEm(B.k, 'Bia', [op('finalizar', { compra: compraB, info: { mercado: 'Feira', total: 8 } })]);
+    igual([hv(B.id), hv('0'), hv(A.id)], [hvB + 1, hv0, hvA], 'a compra finalizada em B sobe o hv de B; o da casa do dono e o de A não mudam');
+    r = await em(B.k, { acao: 'historico', quem: 'Bia' });
+    igual([r.compras.length, r.compras[0].id, r.c], [1, compraB, B.id], 'o histórico de B só tem a compra de B');
+    r = await syncEm(B.k, 'Bia', [op('tipoCompra', { compra: compraB, tipo: 'mes' }), op('abrirLista'), op('limpar'), op('fecharLista'), op('abrirLista', { modo: 'rapida' }),
+      op('ajustar', { item: itB[3].id, qtd: 1 }), op('abrirLista', { manter: true }), op('marcar', { item: itB[3].id, valor: true })]);
+    const nota = (await em(B.k, { acao: 'lerCupom', quem: 'Bia', url: urlCupom(903) })).nota;
+    ok(!!nota && nota.linhas.length === 7, 'B lê um cupom');
+    const dec = nota.linhas.map((l, i) => Object.assign({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao },
+      l.itemId ? { acao: 'item', itemId: l.itemId } : i % 2 ? { acao: 'novo', nome: l.nomeNovo } : { acao: 'so', nome: l.nomeNovo }));
+    r = await em(B.k, { acao: 'confirmarCupom', quem: 'Bia', nota: nota, decisoes: dec, opc: { atualizarPadrao: true } });
+    ok(r.ok && r.estado.ultima.origem === 'cupom' && r.estado.casa.id === B.id, 'e confirma');
+    r = await em(B.k, { acao: 'verificarPendentes', quem: 'Bia' });
+    r = await syncEm(B.k, 'Bia', [op('excluirCompra', { compra: compraB })]);
+    r = await em(B.k, { acao: 'convidar', quem: 'Bia' });
+    r = await em(B.k, { acao: 'cancelarConvite', quem: 'Bia' });
+    r = await em(B.k, { acao: 'ping', quem: 'Bia' });
+    igual(foto('0') === f0, true, 'depois de todas as ações e ops em B, as abas e Properties da casa do dono estão idênticas');
+    igual(foto(A.id) === fA, true, 'e as da casa A também');
+
+    // O "desfazer" de B aponta para o fechar de A: não aplica nem consome o retrato de A.
+    r = await syncEm(B.k, 'Bia', [op('fecharLista'), op('restaurar', { de: fechaA.id, modo: 'rapida', itens: [] })]);
+    ok(r.estado.aberta === true && r.estado.itens.every(i => !i.pego && i.qtd === 0), 'restaurar em B com o "de" de A vale só o que veio na op (o retrato de A não é de B)');
+    r = await syncEm(A.k, 'Ana', [op('restaurar', { de: fechaA.id, modo: 'rapida', itens: [] })]);
+    igual([r.estado.aberta, porId(r.estado, itA[0].id).pego, porId(r.estado, itA[0].id).qtd], [true, true, 2], 'e o retrato de A continua lá para o desfazer de A');
+
+    r = await em(A.id + '.' + B.k.split('.')[1], { acao: 'ping' });
+    igual([r.ok, r.codigo, r.erro], [false, 'chave', 'Este celular não está mais nesta lista. Peça um convite novo.'], 'id de A com o segredo de B → "chave"');
+    r = await em('../x.aaaa', { acao: 'sync', v: 0, ops: [] });
+    ok(r.ok === false && r.codigo === 'chave' && !r.estado, 'id malformado → "chave"');
+    const fantasma = 'zzzzzz.' + 'a'.repeat(32);
+    r = await em(fantasma, { acao: 'ping' });
+    igual([r.codigo, conta.propsLe], ['chave', 1], 'casa que não existe → "chave" (uma leitura de Property)');
+    r = await em(fantasma, { acao: 'ping' });
+    igual([r.codigo, conta.propsLe, conta.travaCasa, conta.planilha], ['chave', 0, 0, 0], 'na segunda vez, nem lê Property (fica 60 s no cache)');
+    r = await em(B.k.split('.')[1], { acao: 'ping' });
+    igual(r.codigo, 'chave', 'o segredo de B sem o id não abre a casa do dono');
+    for (const acao of ['ping', 'sync', 'historico', 'convidar', 'trocarChave', 'cancelarConvite', 'confirmarCupom', 'naoExiste']) {
+      r = await pub({ acao: acao, quem: 'Ana', v: 0, ops: [] });
+      ok(r.ok === false && r.codigo === 'chave' && !r.estado && !r.k, 'sem chave, "' + acao + '" → "chave"');
+    }
+    r = await syncEm(A.k, 'Zeca', [], 0);
+    r = await syncEm(B.k, 'Bia', [], 0);
+    ok(typeof r.presenca.Bia === 'number' && !('Zeca' in r.presenca) && !('Ana' in r.presenca), 'a presença de A não aparece em B');
+    const igualNasDuas = op('secoes', { ordem: ['Limpeza'] });
+    r = await syncEm(A.k, 'Ana', [igualNasDuas]); const sA = r.estado.secoes[0];
+    r = await syncEm(B.k, 'Bia', [igualNasDuas]);
+    igual([sA, r.estado.secoes[0], r.feitos], ['Limpeza', 'Limpeza', [igualNasDuas.id]], 'o mesmo id de op nas duas casas é aplicado nas duas');
+    r = await sync('Ana', [], 0);
+    ok(r.estado.secoes[0] !== 'Limpeza' && r.estado.itens.length > 100, 'e a casa do dono continua com a lista dela');
+  }
+
+  secao('Convites');
+  let cvA;
+  {
+    cvA = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    ok(cvA.ok && new RegExp('^' + A.id + '-[0-9a-f]{32}$').test(cvA.convite) && /^[A-HJKMNP-Z2-9]{6}$/.test(cvA.codigo), 'convidar devolve o token (<id>-<32 hex>) e o código de 6 caracteres');
+    const agoraSrv = (await dev()).agora;
+    ok(Math.abs(cvA.ate - (agoraSrv + 7 * 86400000)) < 60000 && cvA.casa.id === A.id, 'vale 7 dias');
+    igual(mundo().props['cod:' + cvA.codigo], A.id, 'o código aponta para a casa (Property cod:<CÓDIGO>)');
+    ok(cvA.convite.indexOf(A.k.split('.')[1]) < 0, 'o convite não carrega a chave');
+    r = await em(A.k, { acao: 'convidar', quem: 'Zeca' });
+    igual([r.convite, r.codigo, r.ate >= cvA.ate], [cvA.convite, cvA.codigo, true], 'convidar de novo devolve o mesmo token e o mesmo código, com o prazo renovado');
+
+    const ap1 = idemNovo(); const vA = cabDe(A.id).v;
+    r = await pub({ acao: 'entrar', quem: 'Bruno', convite: cvA.convite, idem: ap1 });
+    igual([r.ok, r.k, r.casa, r.de], [true, A.k, { id: A.id, nome: 'Lista de Ana' }, 'Ana'], 'entrar pelo token devolve a chave da casa, o nome da lista e quem convidou');
+    ok(cabDe(A.id).pes.includes('Bruno') && cabDe(A.id).v === vA + 1, 'entrar acrescenta o nome às pessoas e sobe a versão');
+    r = await syncEm(A.k, 'Ana', [], vA);
+    igual(r.estado && [r.estado.atividade[0].q, r.estado.atividade[0].t], ['Bruno', 'entrou'], 'o outro aparelho recebe o estado novo no poll seguinte, com "Bruno entrou"');
+    for (let i = 0; i < 5; i++) {
+      r = await pub({ acao: 'entrar', quem: 'Bruno', convite: cvA.convite, idem: ap1 });
+      ok(r.ok && r.k === A.k && conta.travaCasa === 0 && conta.propsGrava === 0, 'o mesmo aparelho de novo: mesma chave, sem gravar nada');
+    }
+    r = await syncEm(A.k, 'Ana', [], 0);
+    igual([r.estado.atividade.filter(a => a.t === 'entrou').length, JSON.parse(mundo().props[A.id + ':convite']).ap.length, r.estado.v], [1, 1, vA + 1], 'uma linha "entrou" na atividade e um aparelho contado');
+
+    const c = cvA.codigo;
+    r = await pub({ acao: 'entrar', quem: 'Carla', convite: ' ' + c.toLowerCase().slice(0, 3) + ' ' + c.toLowerCase().slice(3) + ' ', idem: idemNovo() });
+    igual([r.ok, r.k, conta.travaPub], [true, A.k, 1], 'entrar pelo código em minúsculas e com espaço');
+    r = await pub({ acao: 'entrar', quem: 'Davi', convite: c.slice(0, 3) + '-' + c.slice(3), idem: idemNovo() });
+    igual([r.ok, r.k], [true, A.k], 'e com hífen');
+
+    const antes = foto(A.id);
+    r = await pub({ acao: 'entrar', quem: 'Bruno', convite: cvA.convite, idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro, r.k], [false, 'nome', 'Já tem alguém com esse nome nesta lista.', undefined], 'nome que já está na lista → "nome"');
+    igual([foto(A.id) === antes, conta.travaCasa], [true, 0], 'e nada é gravado');
+    r = await pub({ acao: 'entrar', quem: 'Bruno', convite: cvA.convite, idem: idemNovo(), mesmo: true });
+    ok(r.ok && r.k === A.k && cabDe(A.id).pes.filter(n => n === 'Bruno').length === 1, 'com mesmo:true entra (é a mesma pessoa em outro celular)');
+
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: A.id + '-' + '0'.repeat(32), idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro, conta.travaCasa, conta.travaPub], [false, 'convite', MSG_CONVITE, 0, 0], 'token no formato certo, mas errado → "convite", sem trava nenhuma');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: 'zzzzzz-' + 'a'.repeat(32), idem: idemNovo() });
+    igual([r.codigo, r.erro, conta.travaCasa], ['convite', MSG_CONVITE, 0], 'casa que não existe: a mesma resposta');
+    await dev({ cacheApaga: '^tent:' });
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: 'ZZZZZ2', idem: idemNovo() });
+    igual([r.codigo, r.erro, conta.travaCasa, conta.travaPub], ['convite', MSG_CONVITE, 0, 1], 'código errado: a mesma resposta, sem a trava de casa e com a trava pública uma vez');
+    const tent = async () => { const ch = (await dev()).cache; return Object.keys(ch).filter(k => /^tent:/.test(k)).reduce((s, k) => s + Number(ch[k]), 0); };
+    igual(await tent(), 1, 'a tentativa foi contada');
+    for (const mal of ['ABCDE', 'ABCDEO', 'ABCD10', 'ABCDEFG', '', 'abc def gh', '0-123', A.id + '-xyz']) {
+      r = await pub({ acao: 'entrar', quem: 'Eva', convite: mal, idem: idemNovo() });
+      ok(r.codigo === 'convite' && r.erro === MSG_CONVITE && conta.travaPub === 0 && conta.propsLe === 0, 'convite malformado não conta nem lê nada: ' + JSON.stringify(mal));
+    }
+    igual(await tent(), 1, 'o contador não mexeu');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: cvA.convite, idem: 'curto' });
+    igual([r.codigo, /Atualize o app/.test(r.erro)], ['erro', true], 'entrar sem idem válido');
+    r = await pub({ acao: 'entrar', quem: ' ', convite: cvA.convite, idem: idemNovo() });
+    igual([r.codigo, r.erro], ['erro', 'Escreva seu nome primeiro.'], 'entrar sem nome');
+
+    // Já entraram 4 aparelhos (Bruno, Carla, Davi, Bruno de novo). O convite aceita 10.
+    for (let i = 5; i <= 10; i++) r = await pub({ acao: 'entrar', quem: 'Pessoa ' + i, convite: cvA.convite, idem: idemNovo() });
+    igual([r.ok, JSON.parse(mundo().props[A.id + ':convite']).ap.length], [true, 10], 'o 10º aparelho entra');
+    r = await pub({ acao: 'entrar', quem: 'Pessoa 11', convite: cvA.convite, idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro], [false, 'convite', MSG_CONVITE], 'o 11º aparelho distinto → "convite" (a mesma resposta de sempre)');
+    r = await pub({ acao: 'entrar', quem: 'Bruno', convite: cvA.convite, idem: ap1 });
+    ok(r.ok && r.k === A.k, 'quem já tinha entrado continua recebendo a chave');
+    igual(cabDe(A.id).pes.length, 8, 'a casa guarda no máximo 8 nomes');
+
+    r = await api({ acao: 'convidar', quem: 'Ana' });
+    ok(r.ok && /^0-[0-9a-f]{32}$/.test(r.convite), 'a casa do dono também convida (token 0-<hex>)');
+    r = await pub({ acao: 'entrar', quem: 'Vovó', convite: r.codigo, idem: idemNovo() });
+    igual([r.ok, r.k, r.casa.id, r.de], [true, 'dev', '0', 'Ana'], 'o convite da casa do dono devolve a chave dela, sem ponto');
+    const cv0 = await api({ acao: 'convidar', quem: 'Ana' }); const apV = idemNovo();
+    await dev({ ocupar: 'script' });
+    r = await pub({ acao: 'entrar', quem: 'Vovô', convite: cv0.convite, idem: apV });
+    igual([r.ok, r.codigo, r.erro], [false, 'erro', 'O app está ocupado agora. Tente de novo.'], 'entrar com a trava de casa ocupada: pede para tentar de novo (não espera)');
+    r = await pub({ acao: 'entrar', quem: 'Vovô', convite: cv0.convite, idem: apV });
+    igual([r.ok, r.k], [true, 'dev'], 'e a nova tentativa entra');
+  }
+
+  secao('Código curto: força bruta');
+  {
+    const cvB = await em(B.k, { acao: 'convidar', quem: 'Bia' });
+    const chute = i => 'ZZZZ' + 'ABCDEFGH'[i % 8] + '23456789'[Math.floor(i / 8) % 8];
+    await dev({ cacheApaga: '^tent:' });
+    let recusas = 0;
+    for (let i = 0; i < 30; i++) { r = await pub({ acao: 'entrar', quem: 'Eva', convite: chute(i), idem: idemNovo() }); if (r.codigo === 'convite') recusas++; }
+    igual(recusas, 30, '30 tentativas de código na mesma hora são atendidas (e recusadas)');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: cvB.codigo, idem: idemNovo() });
+    igual([r.ok, r.codigo, /Muitas tentativas de código/.test(r.erro), conta.propsLe, conta.travaCasa], [false, 'limite', true, 0, 0], 'a 31ª, mesmo com o código certo, → "limite", sem ler Property');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: cvB.convite, idem: idemNovo() });
+    igual([r.ok, r.k], [true, B.k], 'o token (o link) continua entrando');
+    // Janela deslizante: 20 tentativas às xx:59 e 10 à hora cheia seguinte.
+    const H = (Math.floor((await dev()).agora / 3600000) + 2) * 3600000;
+    await dev({ cacheApaga: '^tent:', relogio: H - 60000 });
+    for (let i = 0; i < 20; i++) r = await pub({ acao: 'entrar', quem: 'Eva', convite: chute(i), idem: idemNovo() });
+    await dev({ relogio: H + 1000 });
+    for (let i = 0; i < 10; i++) r = await pub({ acao: 'entrar', quem: 'Eva', convite: chute(i), idem: idemNovo() });
+    igual(r.codigo, 'convite', '20 tentativas às xx:59 e 10 logo depois da virada da hora ainda são atendidas');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: cvB.codigo, idem: idemNovo() });
+    igual(r.codigo, 'limite', 'a seguinte → "limite" (o teto não dobra na virada da hora)');
+    await dev({ relogio: H + 3600000 + 1000 });
+    r = await pub({ acao: 'entrar', quem: 'Rui', convite: cvB.codigo, idem: idemNovo() });
+    igual([r.ok, r.k], [true, B.k], 'uma hora depois o código volta a valer');
+
+    secao('Trocar a chave (tirar o acesso dos outros celulares)');
+    r = await em(B.k, { acao: 'trocarChave', quem: 'Bia' });
+    const nova = r.k;
+    ok(r.ok && new RegExp('^' + B.id + '\\.[0-9a-f]{32}$').test(nova) && nova !== B.k, 'trocarChave devolve a chave nova da mesma casa');
+    r = await em(B.k, { acao: 'ping' });
+    igual(r.codigo, 'chave', 'a chave velha morre no pedido seguinte');
+    r = await em(nova, { acao: 'sync', quem: 'Bia', v: 0, ops: [] });
+    ok(r.ok && r.estado.casa.id === B.id, 'a nova funciona');
+    igual(r.estado.pessoas, ['Bia'], 'em "Pessoas" fica só quem tirou o acesso dos outros');
+    r = await pub({ acao: 'entrar', quem: 'Eva', convite: cvB.convite, idem: idemNovo() });
+    igual([r.codigo, mundo().props['cod:' + cvB.codigo], mundo().props[B.id + ':convite']], ['convite', undefined, undefined], 'o convite antigo morre e o cod: some');
+    r = await pub({ acao: 'criarCasa', quem: 'Bia', idem: idemB });
+    ok(r.k !== nova && !(r.ok && r.casa.id === B.id), 'quem criou a casa não recebe a chave nova repetindo o criarCasa antigo');
+    let k = nova;
+    for (let i = 0; i < 2; i++) { r = await em(k, { acao: 'trocarChave', quem: 'Bia' }); k = r.k; }
+    ok(r.ok === true, 'três trocas no dia');
+    r = await em(k, { acao: 'trocarChave', quem: 'Bia' });
+    igual([r.ok, r.codigo, r.erro], [false, 'limite', 'A chave já foi trocada 3 vezes hoje. Tente amanhã.'], 'a 4ª troca no dia é recusada');
+    r = await em(k, { acao: 'ping' });
+    ok(r.ok === true, 'e a chave continua a da 3ª troca');
+    B.k = k;
+
+    // Corrida: o poll leu o cabeçalho, outra execução trocou a chave, e o poll pôs o cabeçalho velho no cache.
+    const cab0 = mundo().props.cab;
+    await dev({ cacheApaga: '^H:0$', gatilho: { ponto: 'cachePut:H:0', props: { cab: JSON.stringify(Object.assign(JSON.parse(cab0), { k: 'outra' })) } } });
+    r = await api({ acao: 'ping' });
+    igual([r.ok, r.codigo], [false, 'chave'], 'corrida com a troca de chave: quem leu o cabeçalho antigo é recusado pela conferência');
+    ok(!('H:0' in (await dev()).cache), 'e o cabeçalho antigo não fica no cache');
+    r = await api({ acao: 'ping' }, 'outra');
+    ok(r.ok === true, 'a chave nova vale');
+    await dev({ props: { cab: cab0 }, cacheApaga: '^H:0$' });
+    r = await api({ acao: 'ping' });
+    ok(r.ok === true, '(casa do dono de volta à chave de teste)');
+  }
+
+  secao('Caminho rápido do poll');
+  {
+    const zero = () => [conta.planilha, conta.travaCasa, conta.travaPub, conta.propsLe, conta.propsLeTudo, conta.propsGrava];
+    r = await sync('Ana', [], 0); r = await sync('Ana', []);
+    r = await sync('Ana', []);
+    igual([r.estado, zero(), conta.cache > 0], [undefined, [0, 0, 0, 0, 0, 0], true], 'poll de rotina na casa do dono: sem planilha, sem trava e sem Property (só cache)');
+    r = await syncEm(A.k, 'Ana', [], 0); const va = r.v;
+    r = await syncEm(A.k, 'Ana', [], va); r = await syncEm(A.k, 'Ana', [], va);
+    igual([r.estado, r.c, zero()], [undefined, A.id, [0, 0, 0, 0, 0, 0]], 'e em casa nova também');
+    r = await syncEm(A.k, 'Bruno', [op('ajustar', { item: itA[1].id, qtd: 3 })]);
+    r = await syncEm(A.k, 'Ana', [], va);
+    ok(!!r.estado && porId(r.estado, itA[1].id).qtd === 3 && conta.propsLe <= 4 && conta.travaCasa === 0 && conta.propsLeTudo === 0, 'poll depois de uma op de outro aparelho: recebe o estado novo com no máximo 4 leituras de Property (foram ' + conta.propsLe + ')');
+    const va2 = r.v;
+    // A casa A já tem 8 nomes (o limite); a B ainda tem lugar.
+    const vb = (await syncEm(B.k, 'Bia', [], 0)).v;
+    ok(cabDe(B.id).pes.length < 7, '(a casa B tem lugar para mais dois nomes)');
+    r = await syncEm(B.k, 'Novata', [], vb);
+    igual([conta.travaCasa, cabDe(B.id).pes.includes('Novata'), r.estado, r.v], [1, true, undefined, vb], 'nome novo que só faz poll entra nas pessoas uma vez, com a trava (sem subir a versão)');
+    r = await syncEm(B.k, 'Novata', [], vb);
+    igual(conta.travaCasa, 0, 'no poll seguinte já não pega trava');
+    await dev({ ocupar: 'script' });
+    r = await syncEm(B.k, 'Apressada', [], vb);
+    ok(r.ok && typeof r.presenca.Apressada === 'number' && !cabDe(B.id).pes.includes('Apressada'), 'com a trava ocupada o poll responde assim mesmo, e o nome fica para a próxima');
+    r = await syncEm(B.k, 'Apressada', [], vb);
+    ok(cabDe(B.id).pes.includes('Apressada'), 'na próxima, entra');
+
+    // Pessoas no limite: o nome novo não expulsa ninguém e o poll não grava nada (antes, 9 nomes em rodízio
+    // gravavam o cabeçalho a cada consulta, com a trava de todas as casas).
+    const pesA = cabDe(A.id).pes.slice(); const cabA = mundo().props[A.id + ':cab'];
+    igual(pesA.length, 8, '(a casa A está com 8 nomes)');
+    const custo = { trava: 0, grava: 0, le: 0, planilha: 0 };
+    for (let volta = 0; volta < 3; volta++) {
+      for (const nome of pesA.concat(['Nona', 'Décima'])) {
+        r = await syncEm(A.k, nome, [], va2);
+        custo.trava += conta.travaCasa; custo.grava += conta.propsGrava; custo.le += conta.propsLe; custo.planilha += conta.planilha;
+      }
+    }
+    igual([custo, mundo().props[A.id + ':cab'] === cabA], [{ trava: 0, grava: 0, le: 0, planilha: 0 }, true], '10 nomes em rodízio numa casa com 8: 30 polls sem trava, sem gravar e sem ler Property; o cabeçalho não muda');
+    ok(r.ok && typeof r.presenca['Décima'] === 'number' && !r.estado, 'e quem ficou de fora de "Pessoas" recebe a resposta normal do poll');
+    r = await syncEm(A.k, 'Nona', [op('ajustar', { item: itA[1].id, qtd: 3 })]);
+    igual([r.ok, r.feitos.length, cabDe(A.id).pes], [true, 1, pesA], 'quem ficou de fora usa a lista do mesmo jeito (a op é aplicada) e ninguém sai de "Pessoas"');
+    await dev({ ocupar: 'script' });
+    const presa = op('ajustar', { item: itA[1].id, qtd: 4 });
+    r = await syncEm(A.k, 'Ana', [presa], va2);
+    igual([r.ok, r.codigo, r.erro], [false, 'erro', 'O app está ocupado agora. Tente de novo.'], 'escrita com a trava ocupada: erro para tentar de novo');
+    r = await syncEm(A.k, 'Ana', [presa], va2);
+    igual([r.ok, r.feitos, porId(r.estado, itA[1].id).qtd], [true, [presa.id], 4], 'o reenvio da mesma op é aplicado');
+  }
+
+  secao('Convite: renovar, vencer e cancelar');
+  {
+    // O convite da casa A encheu (10 aparelhos) na seção "Convites".
+    const cheio = cvA;
+    r = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    igual([r.ok, r.convite !== cheio.convite, r.codigo !== cheio.codigo, JSON.parse(mundo().props[A.id + ':convite']).ap.length, ('cod:' + cheio.codigo) in mundo().props],
+      [true, true, true, 0, false], 'convite que encheu: "Convidar" entrega outro link e outro código (o antigo já não valia para ninguém)');
+    cvA = r;
+    for (const velho of [cheio.convite, cheio.codigo]) {
+      r = await pub({ acao: 'entrar', quem: 'Penetra', convite: velho, idem: idemNovo() });
+      igual([r.ok, r.codigo], [false, 'convite'], 'o link que encheu não volta a aceitar ninguém depois de abrirem "Convidar": ' + (velho.length > 6 ? 'token' : 'código'));
+    }
+    // 10 aparelhos por convite, do começo ao fim: renovar não devolve vagas.
+    let entraram = 0;
+    for (let i = 0; i < 14; i++) {
+      if (i % 3 === 0 && i < 10) r = await em(A.k, { acao: 'convidar', quem: 'Ana' });   // alguém abre "Convidar" a cada 3 entradas
+      r = await pub({ acao: 'entrar', quem: 'Visita ' + i, convite: cvA.convite, idem: idemNovo() });
+      if (r.ok) entraram++;
+    }
+    igual([entraram, JSON.parse(mundo().props[A.id + ':convite']).ap.length], [10, 10], 'o mesmo link aceita 10 aparelhos ao todo, mesmo com alguém abrindo "Convidar" no meio');
+    igual(cabDe(A.id).pes.length, 8, 'e os nomes de "Pessoas" continuam os mesmos 8');
+    r = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    ok(r.ok && r.convite !== cvA.convite, 'cheio de novo: o próximo "Convidar" entrega outro');
+    cvA = r;
+    for (let i = 0; i < 3; i++) await pub({ acao: 'entrar', quem: 'Tia ' + i, convite: cvA.convite, idem: idemNovo() });
+    r = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    igual([r.convite, r.codigo, JSON.parse(mundo().props[A.id + ':convite']).ap.length], [cvA.convite, cvA.codigo, 3], 'abrir "Convidar" com vagas sobrando: mesmo convite, e os 3 lugares usados continuam contados');
+    await dev({ avanca: 6 * 86400000 });
+    r = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    const agoraSrv = (await dev()).agora;
+    ok(r.convite === cvA.convite && r.codigo === cvA.codigo && Math.abs(r.ate - (agoraSrv + 7 * 86400000)) < 60000, '6 dias depois, convidar renova o mesmo convite por mais 7 dias');
+    await dev({ avanca: 6 * 86400000 });
+    r = await pub({ acao: 'entrar', quem: 'Gil', convite: cvA.convite, idem: idemNovo() });
+    igual([r.ok, r.k], [true, A.k], '12 dias depois do primeiro envio, o token antigo continua entrando');
+    r = await pub({ acao: 'entrar', quem: 'Hugo', convite: cvA.codigo, idem: idemNovo() });
+    igual([r.ok, r.k], [true, A.k], 'e o código antigo também');
+    await dev({ avanca: 8 * 86400000 });
+    r = await pub({ acao: 'entrar', quem: 'Iara', convite: cvA.convite, idem: idemNovo() });
+    igual([r.ok, r.codigo, r.erro], [false, 'convite', MSG_CONVITE], '8 dias sem ninguém abrir "Convidar": o convite venceu');
+    r = await em(A.k, { acao: 'ping' });
+    ok(r.ok === true, 'a chave de quem já estava na casa não vence');
+    const novo = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    ok(novo.ok && novo.convite !== cvA.convite && novo.codigo !== cvA.codigo && !(('cod:' + cvA.codigo) in mundo().props), 'convidar com o convite vencido cria outro, e o código antigo some');
+    r = await pub({ acao: 'entrar', quem: 'Iara', convite: novo.codigo, idem: idemNovo() });
+    ok(r.ok && r.k === A.k, 'o novo entra');
+    r = await em(A.k, { acao: 'cancelarConvite', quem: 'Ana' });
+    igual([r.ok, r.c, mundo().props[A.id + ':convite'], mundo().props['cod:' + novo.codigo]], [true, A.id, undefined, undefined], 'cancelarConvite apaga o convite e o código');
+    r = await pub({ acao: 'entrar', quem: 'Jô', convite: novo.convite, idem: idemNovo() });
+    igual([r.codigo, r.erro], ['convite', MSG_CONVITE], 'depois de cancelado → "convite"');
+    const outro = await em(A.k, { acao: 'convidar', quem: 'Ana' });
+    r = await pub({ acao: 'entrar', quem: 'Jô', convite: outro.convite, idem: idemNovo() });
+    ok(r.ok && r.k === A.k, 'e um convite criado logo em seguida já vale');
+  }
+
+  secao('Pessoas: trocar de nome, sair e nomes parados');
+  {
+    const hoje = Math.floor((await dev()).agora / 86400000);
+    const poeCab = async campos => { await dev({ props: { [B.id + ':cab']: JSON.stringify(Object.assign(cabDe(B.id), campos)) }, cacheApaga: '^(H:' + B.id + '$|' + B.id + ':pres:)' }); };
+    const poll = (quem, versao, era) => em(B.k, Object.assign({ acao: 'sync', quem: quem, v: versao, ops: [] }, era ? { era: era } : {}));
+    await poeCab({ pes: ['Bia', 'Zeca'], pd: [hoje, hoje] });
+    let vb = (await poll('Bia', 0)).v;
+    // Trocar o próprio nome: o aparelho manda o nome antigo em 'era' uma vez.
+    r = await poll('Zeca Novo', vb, 'Zeca');
+    igual([cabDe(B.id).pes, cabDe(B.id).pd, r.v, r.estado && r.estado.pessoas], [['Bia', 'Zeca Novo'], [hoje, hoje], vb + 1, ['Bia', 'Zeca Novo']], 'trocar de nome: o nome antigo dá lugar ao novo em "Pessoas", e a versão sobe para todos verem');
+    vb = r.v;
+    r = await poll('Zeca Novo', vb, 'Zeca');
+    igual([r.estado, conta.travaCasa, conta.propsGrava], [undefined, 0, 0], 'mandar o nome antigo de novo não grava nem pega trava');
+    r = await poll('Zeca Novo', vb, 'Zeca Novo');
+    igual([cabDe(B.id).pes, conta.travaCasa], [['Bia', 'Zeca Novo'], 0], "'era' igual ao nome atual não faz nada");
+    r = await poll('Bia', vb, 'Zeca Novo');
+    igual([cabDe(B.id).pes, cabDe(B.id).pd, r.v], [['Bia'], [hoje], vb + 1], 'nome novo que já estava na lista (dois celulares da mesma pessoa): o antigo só sai');
+    vb = r.v;
+    r = await poll('Bia', vb, '  =' + 'x'.repeat(40));
+    igual([r.ok, cabDe(B.id).pes, conta.travaCasa], [true, ['Bia'], 0], "'era' estranho é ignorado");
+    await dev({ ocupar: 'script' });
+    r = await poll('Bia Maria', vb, 'Bia');
+    ok(r.ok === true && cabDe(B.id).pes.join() === 'Bia', 'troca de nome com a trava ocupada: o poll responde e a troca fica para a próxima');
+    r = await poll('Bia Maria', vb, 'Bia');
+    igual([cabDe(B.id).pes, r.v], [['Bia Maria'], vb + 1], 'na próxima, troca (e continua uma pessoa só na lista)');
+    vb = r.v;
+    r = await poll('Bia', vb, 'Bia Maria'); vb = r.v;
+
+    // Sair da lista: o nome sai de "Pessoas"; a chave continua valendo.
+    r = await poll('Visita', vb);
+    ok(cabDe(B.id).pes.join() === 'Bia,Visita', '(a Visita entrou)');
+    await dev({ ocupar: 'script' });
+    r = await em(B.k, { acao: 'sair', quem: 'Visita' });
+    igual([r.ok, r.codigo, cabDe(B.id).pes], [false, 'erro', ['Bia', 'Visita']], 'sair com a trava ocupada: erro (o app sai do mesmo jeito)');
+    r = await em(B.k, { acao: 'sair', quem: 'Visita' });
+    igual([r.ok, r.c, cabDe(B.id).pes, cabDe(B.id).pd, cabDe(B.id).v], [true, B.id, ['Bia'], [hoje], vb + 1], 'sair: o nome de quem saiu some de "Pessoas" e a versão sobe');
+    vb = cabDe(B.id).v;
+    r = await poll('Bia', vb - 1);
+    igual([r.estado.pessoas, Object.keys(r.estado.presenca)], [['Bia'], ['Bia']], 'quem ficou vê só o próprio nome em Pessoas e na presença (é o que liga o aviso de "só você está nesta lista")');
+    r = await em(B.k, { acao: 'sair', quem: 'Ninguém' });
+    igual([r.ok, cabDe(B.id).v, conta.propsGrava], [true, vb, 0], 'sair de quem não está em "Pessoas" não grava nada');
+    r = await poll('Visita', vb); r = await poll('Bia', vb);
+    r = await em(B.k, { acao: 'sair', quem: 'Visita Nova', era: 'Visita' });
+    igual(cabDe(B.id).pes, ['Bia'], 'sair logo depois de trocar de nome (com o nome antigo ainda no servidor) tira o nome antigo');
+    r = await em(B.k, { acao: 'ping', quem: 'Visita' });
+    ok(r.ok === true, 'sair não tira o acesso: a chave continua valendo');
+    vb = cabDe(B.id).v;
+
+    // Lista de pessoas cheia: nome parado há 30 dias ou mais dá a vez; nome em uso não sai.
+    const oito = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'Bia'];
+    await poeCab({ pes: oito, pd: [hoje - 31, hoje - 45, hoje - 29, hoje, hoje, hoje, hoje, hoje] });
+    r = await poll('Nova1', vb);
+    igual([cabDe(B.id).pes, cabDe(B.id).pd, conta.travaCasa, r.estado], [['P1', 'P3', 'P4', 'P5', 'P6', 'P7', 'Bia', 'Nova1'], [hoje - 31, hoje - 29, hoje, hoje, hoje, hoje, hoje, hoje], 1, undefined],
+      'pessoas no limite: o nome novo entra no lugar do nome parado há mais tempo (45 dias)');
+    r = await poll('P1', vb);
+    igual(conta.travaCasa, 0, '(P1, parado há 31 dias, abre o app: consulta de rotina, sem trava)');
+    r = await poll('Nova2', vb);
+    igual([cabDe(B.id).pes.includes('P1'), cabDe(B.id).pes.includes('Nova2'), cabDe(B.id).pd[0], conta.travaCasa], [true, false, hoje, 1], 'nome parado que está com o app aberto agora não sai: ganha o dia de hoje');
+    const cabB = mundo().props[B.id + ':cab']; const custo = { trava: 0, grava: 0 };
+    for (let i = 0; i < 6; i++) { r = await poll(i % 2 ? 'Nova2' : 'Nova3', vb); custo.trava += conta.travaCasa; custo.grava += conta.propsGrava; }
+    igual([custo, mundo().props[B.id + ':cab'] === cabB, typeof r.presenca.Nova2], [{ trava: 0, grava: 0 }, true, 'number'], 'sem nome parado, quem ficou de fora consulta sem trava e sem gravar (nada de rodízio)');
+    // Cabeçalho antigo, sem os dias (casa do dono migrada com nomes velhos): todos contam como parados.
+    const semDias = cabDe(B.id); delete semDias.pd; semDias.pes = oito.slice();
+    await dev({ props: { [B.id + ':cab']: JSON.stringify(semDias) }, cacheApaga: '^(H:' + B.id + '$|' + B.id + ':pres:)' });
+    r = await poll('Bia', vb);
+    r = await poll('Nova4', vb);
+    igual([cabDe(B.id).pes, cabDe(B.id).pd], [['P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'Bia', 'Nova4'], [0, 0, 0, 0, 0, 0, hoje, hoje]], 'cabeçalho sem os dias: o primeiro nome antigo dá a vez ao nome novo, e quem está com o app aberto fica');
+    r = await syncEm(B.k, 'P7', [op('secoes', { ordem: ['Frutas'] })]);
+    igual(cabDe(B.id).pd[5], hoje, 'quem grava na lista tem o dia anotado (sem gravação a mais: o cabeçalho já ia ser gravado)');
+    await dev({ cacheApaga: '^' + B.id + ':pres:' });
+    for (const n of ['Nova5', 'Nova6', 'Nova7', 'Nova8', 'Nova9', 'Nova10', 'Nova11']) r = await poll(n, r.v);
+    igual(cabDe(B.id).pes, ['P7', 'Bia', 'Nova4', 'Nova5', 'Nova6', 'Nova7', 'Nova8', 'Nova9'], 'os nomes mortos saem um a um; quem está em dia fica e, sem mais ninguém parado, os que chegam depois ficam de fora');
+    await poeCab({ pes: ['Bia'], pd: [hoje] });
+  }
+
+  secao('Teto de idas à SEFAZ por dia');
+  {
+    const pend = n => urlCupom(n).replace('ABCDEF', 'PENDENTE');
+    const semSef = cabDe(B.id); delete semSef.sef;
+    await dev({ props: { [B.id + ':cab']: JSON.stringify(semSef) }, cacheApaga: '^H:' + B.id + '$' });
+    r = await syncEm(B.k, 'Bia', [], 0);
+    if (r.estado.pendentes.length) r = await syncEm(B.k, 'Bia', r.estado.pendentes.map(p => op('descartarPendente', { url: p.url })));
+    let idas = 0; const porVolta = [];
+    for (let volta = 0; volta < 9; volta++) {
+      const urls = Array.from({ length: 8 }, (_, i) => pend(5000 + volta * 10 + i));
+      r = await syncEm(B.k, 'Bia', urls.map(u => op('guardarCupom', { url: u })));
+      r = await em(B.k, { acao: 'verificarPendentes', quem: 'Bia' });
+      idas += conta.busca; porVolta.push(conta.busca);
+      if (volta === 7) igual([r.ok, r.estado.pendentes.length, r.estado.pendentes.filter(p => p.checado).length], [true, 8, 4], 'o que ficou sem vez continua guardado, sem marca de conferido');
+      r = await syncEm(B.k, 'Bia', urls.map(u => op('descartarPendente', { url: u })));
+    }
+    igual([idas, porVolta], [60, [8, 8, 8, 8, 8, 8, 8, 4, 0]], 'guardar, conferir e descartar em laço: no máximo 60 conferências na SEFAZ por dia por casa');
+    const diaRecife = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Recife' }).format(new Date((await dev()).agora));
+    igual(cabDe(B.id).sef, { d: diaRecife, n: 0, p: 60 }, 'a conta do dia fica no cabeçalho da casa');
+    await dev({ cacheApaga: '.' });
+    r = await syncEm(B.k, 'Bia', [op('guardarCupom', { url: pend(5999) })]);
+    r = await em(B.k, { acao: 'verificarPendentes', quem: 'Bia' });
+    igual([r.ok, conta.busca], [true, 0], 'e não depende do cache: com o cache todo apagado (o que acontece depois de 6 horas), o teto continua valendo');
+    semTeto = false;
+    r = await em(B.k, { acao: 'lerCupom', quem: 'Bia', url: urlCupom(5998) });
+    igual([r.ok, conta.busca, cabDe(B.id).sef.n], [true, 1, 1], 'a leitura pedida pela pessoa tem conta própria: continua funcionando');
+    await dev({ props: { [B.id + ':cab']: JSON.stringify(Object.assign(cabDe(B.id), { sef: { d: diaRecife, n: 30, p: 60 } })) }, cacheApaga: '.' });
+    r = await em(B.k, { acao: 'lerCupom', quem: 'Bia', url: urlCupom(5997) });
+    igual([r.ok, /Muitos cupons lidos hoje/.test(r.erro), conta.busca], [false, true, 0], 'depois de 30 leituras no dia, a 31ª é recusada mesmo com o cache apagado (o teto vale o dia inteiro, não 6 horas)');
+    r = await em(A.k, { acao: 'verificarPendentes', quem: 'Ana' });
+    ok(r.ok === true, 'o teto é por casa');
+    await dev({ props: { [B.id + ':cab']: JSON.stringify(Object.assign(cabDe(B.id), { sef: { d: '2020-01-01', n: 30, p: 60 } })) }, cacheApaga: '^H:' + B.id + '$' });
+    r = await em(B.k, { acao: 'verificarPendentes', quem: 'Bia' });
+    igual([conta.busca, cabDe(B.id).sef], [1, { d: diaRecife, n: 0, p: 1 }], 'no dia seguinte a conta recomeça');
+    r = await syncEm(B.k, 'Bia', [op('descartarPendente', { url: pend(5999) })]);
+    semTeto = true;
+  }
+
+  secao('Com 40 casas');
+  {
+    let n = 0;
+    while (registro().length < 40) {
+      if (n++ % 4 === 0) await envelhece();
+      r = await pub({ acao: 'criarCasa', quem: 'Família ' + n, idem: idemNovo() });
+      if (!r.ok) break;
+    }
+    igual([registro().length, registro().every(c => c.ok === 1), conta.travaCasa], [40, true, 0], '40 casas criadas');
+    ok(mundo().abas.length >= 164 && mundo().abas.length < 200, 'a planilha fica com ' + mundo().abas.length + ' abas (teto de 200)');
+    await envelhece();
+    r = await pub({ acao: 'criarCasa', quem: 'Sobrou', idem: idemNovo() });
+    igual([r.ok, r.codigo, /não há vaga/.test(r.erro)], [false, 'limite', true], 'a 41ª → "limite"');
+    const tudo = [];
+    const nota = (await em(A.k, { acao: 'lerCupom', quem: 'Ana', url: urlCupom(950) })).nota; tudo.push(conta.propsLeTudo);
+    const passos = [
+      () => em(A.k, { acao: 'ping' }), () => syncEm(A.k, 'Ana', [], 0), () => syncEm(A.k, 'Ana', [op('ajustar', { item: itA[2].id, qtd: 1 })]),
+      () => em(A.k, { acao: 'historico', quem: 'Ana' }), () => em(A.k, { acao: 'verificarPendentes', quem: 'Ana' }),
+      () => em(A.k, { acao: 'confirmarCupom', quem: 'Ana', nota: nota, decisoes: [{ nomeCupom: 'X', acao: 'so', qtd: 1, un: 'un', unit: 1, total: 1 }], opc: {} }),
+      () => em(A.k, { acao: 'convidar', quem: 'Ana' }), () => pub({ acao: 'entrar', quem: 'Lia', convite: 'ZZZZZ3', idem: idemNovo() }),
+      () => em(A.k, { acao: 'cancelarConvite' }), () => em(A.k, { acao: 'trocarChave', quem: 'Ana' }),
+      () => api({ acao: 'ping' }), () => sync('Ana', [], 0), () => sync('Ana', [op('secoes', { ordem: ['Bebidas'] })]), () => api({ acao: 'historico', quem: 'Ana' }),
+    ];
+    for (const p of passos) { r = await p(); tudo.push(conta.propsLeTudo); }
+    ok(tudo.every(x => x === 0), 'com 40 casas, nenhuma ação da API lê a loja inteira de Properties (só o criarCasa)');
+    const fim = await sync('Ana', [], 0); const outra = await sync('Ana', []);
+    igual([outra.estado, conta.propsLe, conta.planilha], [undefined, 0, 0], 'e o poll de rotina continua sem Property nem planilha');
+    v = fim.v;
+  }
+}
+
+// A casa do dono saindo das Properties antigas (o que está publicado hoje) para o cabeçalho, sem passo manual.
+async function testeMigracao() {
+  secao('Migração da casa do dono a partir das Properties antigas');
+  const baseAntes = BASE; const dadosAntes = DADOS;
+  const arq = path.join(os.tmpdir(), 'mercado-migra-' + process.pid + '.json');
+  const antigas = {
+    chaveApi: 'dev', versao: '41', histV: '7', esquema: '3', esquemaApi: '3', lista: 'fechada', comprasRapidas: 'aaaa1111',
+    secoesOrdem: JSON.stringify(['Frutas', 'Limpeza']), pessoas: JSON.stringify(['Ana', 'Bia']),
+    atividade: JSON.stringify([{ q: 'Ana', t: 'pegou', n: 'Arroz', em: 1 }]), opsVistas: 'abcd1234', pendentes: '[]',
+  };
+  fs.writeFileSync(arq, JSON.stringify({
+    props: antigas,
+    abas: [
+      { nome: 'Itens', congeladas: 1, linhas: [['id', 'secao', 'nome', 'padrao', 'un', 'qtd', 'pego', 'por', 'quando', 'ordem', 'preco', 'obs', 'falta'],
+        ['a1b2c3d4', 'Mercearia', 'Arroz', 3, 'un', 3, false, '', '', 1, 5.5, '', false], ['e5f6a7b8', 'Frutas', 'Banana', 1, 'kg', 1, false, '', '', 2, '', '', false]] },
+      { nome: 'Compras', congeladas: 1, linhas: [['id', 'data', 'mercado', 'total', 'itens', 'por', 'origem', 'chave', 'criadoEm', 'tipo', 'hist'], ['aaaa1111', '2026-11-20', 'Feira', 10, 1, 'Ana', 'app', '', '', '', '']] },
+      { nome: 'CompraItens', congeladas: 1, linhas: [['compraId', 'data', 'itemId', 'nome', 'secao', 'qtd', 'un', 'unit', 'total', 'orig'], ['aaaa1111', '2026-11-20', 'e5f6a7b8', 'Banana', 'Frutas', 1, 'kg', 10, 10, '']] },
+      { nome: 'Apelidos', congeladas: 1, linhas: [['nomeCupom', 'itemId']] },
+    ],
+  }));
+  let srv;
+  try {
+    srv = await sobeServidor(PORTA - 1, arq, false);
+    srv.p.removeAllListeners('exit');
+    BASE = 'http://127.0.0.1:' + (PORTA - 1); DADOS = arq;
+    let r = await fetch(BASE + '/api?api=1').then(x => x.json());
+    igual([r.ok, r.v], [true, 41], 'antes da migração, GET ?api=1 já responde com a versão antiga');
+    r = await api({ acao: 'ping' }, 'errada');
+    igual([r.codigo, 'cab' in mundo().props, conta.travaCasa], ['chave', false, 0], 'chave errada não migra nada (nem pega a trava)');
+    // O aparelho que já estava conectado: mesma chave, mesma versão. Não percebe a mudança.
+    r = await api({ acao: 'sync', quem: 'Ana', v: 41, ops: [] });
+    igual([r.ok, r.v, r.estado, r.c], [true, 41, undefined, '0'], 'o aparelho já conectado (chave e versão antigas) recebe um poll leve: nada mudou para ele');
+    const c = cabDe('0');
+    igual([c.k, c.v, c.hv, c.esq, c.esqApi, c.lista, c.modo, c.rap, c.sec, c.pes], ['dev', 41, 7, '3', '3', 'fechada', undefined, 'aaaa1111', ['Frutas', 'Limpeza'], ['Ana', 'Bia']], 'a Property cab nasce com os valores das antigas');
+    igual(Object.keys(antigas).filter(k => mundo().props[k] !== antigas[k]), [], 'e as Properties antigas continuam lá, iguais');
+    r = await api({ acao: 'sync', quem: 'Bia', v: 0, ops: [] });
+    const e = r.estado;
+    igual([e.v, e.hv, e.aberta, e.modo, e.secoes.slice(0, 2), e.itens.map(i => [i.id, i.nome, i.padrao, i.preco]), e.atividade.length, e.ultima && e.ultima.mercado, e.casa],
+      [41, 7, false, 'completa', ['Frutas', 'Limpeza'], [['a1b2c3d4', 'Arroz', 3, 5.5], ['e5f6a7b8', 'Banana', 1, null]], 1, 'Feira', { id: '0', nome: 'Nossa lista' }], 'o estado é o mesmo de antes: itens, ordem das seções, lista fechada, atividade e última compra');
+    ok(mundo().abas.map(a => a.nome).join() === 'Itens,Compras,CompraItens,Apelidos', 'as abas são as mesmas (sem sufixo, nenhuma nova)');
+    r = await api({ acao: 'historico', quem: 'Ana' });
+    igual([r.hv, r.tipos, r.compras.length], [7, { aaaa1111: 'rapida' }, 1], 'histórico, versão do histórico e compras rápidas anotadas seguem valendo');
+    r = await api({ acao: 'sync', quem: 'Ana', v: 41, ops: [op('abrirLista'), op('marcar', { item: 'a1b2c3d4', valor: true })] });
+    igual([r.v, r.estado.aberta, cabDe('0').v, cabDe('0').lista, mundo().props.versao, mundo().props.lista], [42, true, 42, 'aberta', '41', 'fechada'], 'a escrita seguinte sobe a versão no cabeçalho; as Properties antigas ficam paradas, como cópia');
+    r = await api({ acao: 'sync', quem: 'Bia', v: 41, ops: [] });
+    ok(!!r.estado && r.estado.v === 42 && r.estado.itens[0].pego === true && r.estado.itens[0].por === 'Ana', 'e o outro aparelho recebe a mudança no poll seguinte');
+  } finally {
+    BASE = baseAntes; DADOS = dadosAntes;
+    if (srv) srv.p.kill();
+    try { fs.unlinkSync(arq); } catch (err) {}
+  }
+}
+
 (async () => {
   let servidor;
   try {
     servidor = await sobeServidor();
     servidor.p.removeAllListeners('exit');
     await testes(servidor);
+    await testesCasas();
+    await testeMigracao();
   } catch (err) {
     falhou++;
     console.error('\nERRO: ' + (err && err.stack || err));

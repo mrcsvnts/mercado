@@ -1,6 +1,6 @@
 // Utilidades compartilhadas por todos os módulos: formatação, toast, folhas, confirmação.
 
-export const VERSAO = '7.0.0';
+export const VERSAO = '8.0.0';
 
 export const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 export const SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -115,6 +115,9 @@ export function uuid() {
   return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32);
 }
 
+// "lista Casa da mãe", mas "Lista de Ana" (o nome que já começa por "Lista" não repete a palavra).
+export const aLista = nome => (/^lista(\s|$)/i.test(String(nome || '')) ? String(nome) : 'lista ' + String(nome || '')).trim();
+
 /* ---------- vibração ---------- */
 export function vibrar(ms) {
   if (pref('vibra', '1') === '0' || !navigator.vibrate) return;
@@ -126,6 +129,13 @@ let tToast = 0, comDesfazer = false, tEspera = null;
 // Um aviso simples não derruba um toast que ainda mostra um botão (Desfazer): espera ele sair.
 function soltaEspera() { comDesfazer = false; if (tEspera) { const a = tEspera; tEspera = null; toast(...a); } }
 // toast(texto, acao?, fn?, opc?) — opc: {forte:true} destaca (conflito), {fixo:true} não some sozinho, {ms}
+// Quanto tempo um aviso fica na tela: o curto ("Nome salvo.") some em 2,8 s; o comprido fica o tempo de ler
+// (até 9 s). Com botão ou 'forte', 6 s; opc.ms manda.
+export function tempoDoAviso(texto, acao, opc = {}) {
+  if (opc.ms) return opc.ms;
+  const ler = Math.min(9000, Math.max(2800, 1200 + 65 * String(texto == null ? '' : texto).length));
+  return opc.forte || acao ? Math.max(6000, ler) : ler;
+}
 export function toast(texto, acao, fn, opc = {}) {
   const m = $('toast'); if (!m) return;
   if (!acao && comDesfazer && !m.hidden) { tEspera = [texto, acao, fn, opc]; return; }
@@ -141,7 +151,7 @@ export function toast(texto, acao, fn, opc = {}) {
   }
   m.hidden = false;
   clearTimeout(tToast);
-  if (!opc.fixo) tToast = setTimeout(() => { m.hidden = true; soltaEspera(); }, opc.ms || (opc.forte ? 6000 : acao ? 6000 : 2800));
+  if (!opc.fixo) tToast = setTimeout(() => { m.hidden = true; soltaEspera(); }, tempoDoAviso(texto, acao, opc));
 }
 export function erro(e) { toast((e && e.message) || 'Não deu certo. Tente de novo.'); }
 
@@ -218,6 +228,18 @@ export async function copiar(texto) {
     document.body.appendChild(t); t.select();
     const ok = document.execCommand('copy'); t.remove(); return ok;
   } catch (_) { return false; }
+}
+
+// Abre o WhatsApp com a mensagem pronta, para a pessoa escolher a conversa. O endereço wa.me é de fora do app:
+// no navegador abre o WhatsApp (ou o WhatsApp Web); na casca Android, é entregue ao sistema.
+export function abrirWhatsApp(texto) {
+  const a = document.createElement('a');
+  a.href = 'https://wa.me/?text=' + encodeURIComponent(texto);
+  // Na casca Android não existe outra aba: o endereço de fora é entregue ao sistema, que abre o WhatsApp.
+  if (!window.Capacitor) a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a); a.click(); a.remove();
 }
 
 // Compartilha pelo menu do celular; se não houver, copia. Devolve 'enviado' | 'copiado' | 'cancelado' | 'falhou'.

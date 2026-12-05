@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mercado</title>
-<meta name="description" content="Lista de compras da casa, ao vivo nos dois celulares.">
+<meta name="description" content="Lista de compras da casa, ao vivo em todos os celulares da lista.">
+<meta property="og:title" content="Mercado - lista de compras">
+<meta property="og:description" content="Toque para entrar na lista de compras da casa.">
+<meta property="og:type" content="website">
 <meta name="theme-color" content="#f6fbf2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#101510" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
@@ -32,18 +35,12 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
 </head>
 <body>
 
-<!-- BOAS-VINDAS (primeiro acesso) -->
-<div class="view boas" id="vBoas" hidden>
+<!-- BOAS-VINDAS (primeiro acesso, convites e listas novas) -->
+<div class="view boas" id="vBoas" data-estado="inicio" hidden>
   <div class="boas-logo" aria-hidden="true">🛒</div>
-  <h1>Mercado</h1>
-  <p class="boas-txt">A lista de compras da casa, ao vivo nos dois celulares. Quando um pega um item, o outro vê na hora.</p>
-  <div class="lbl">Como você se chama?</div>
-  <div class="form"><div class="f"><input id="bNome" placeholder="Seu nome" autocomplete="given-name" autocapitalize="words" maxlength="20" enterkeyhint="next"></div></div>
-  <div class="lbl">Código de conexão</div>
-  <div class="form"><div class="f"><textarea id="bCod" rows="3" placeholder="Cole aqui o código ou o link do convite" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div></div>
-  <p class="note">Quem configurou a lista manda o convite pelo app, em Ajustes › Convidar. Abrindo o link do convite, o código já vem preenchido. No computador, Ajustes › Convidar mostra um QR code para apontar a câmera do celular.</p>
-  <div class="warn red" id="bErro" role="alert" hidden></div>
-  <button class="big" id="bEntrar" type="button">Entrar na lista</button>
+  <h1 id="bTit">Mercado</h1>
+  <!-- O miolo muda conforme o passo (js/ui-entrada.js): início, lista nova, código do convite, chegada pelo link. -->
+  <div id="bCorpo"></div>
 </div>
 
 <!-- LISTA -->
@@ -58,6 +55,8 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
   <h1>Mercado</h1>
   <div class="sub"><span class="dot busy" id="dot"></span><span id="syncTxt">Carregando…</span></div>
   <div class="sub pres" id="pres" hidden></div>
+  <button class="selo-lista" id="seloLista" type="button" hidden></button>
+  <div id="avisoLista"></div>
   <div id="pend"></div>
   <div id="sugCard"></div>
   <div id="fechada" hidden></div>
@@ -185,6 +184,12 @@ if(/^(azul|roxo|laranja|rosa)$/.test(c||''))d.dataset.cor=c})();
   <div class="grab"></div>
   <header><button class="navbtn" type="button" data-close>Fechar</button><b>Atividade recente</b><span class="navbtn"></span></header>
   <div class="content" id="aBody"></div>
+</section>
+
+<section class="sheet" id="sConvite" aria-label="Convidar">
+  <div class="grab"></div>
+  <header><button class="navbtn" type="button" id="cvFechar" data-close>Fechar</button><b id="cvTit">Convidar</b><span class="navbtn"></span></header>
+  <div class="content" id="cvBody"></div>
 </section>
 
 <section class="sheet" id="sConfig" aria-label="Ajustes">

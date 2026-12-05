@@ -1,25 +1,54 @@
-// Ponto de entrada: conexão, abas, service worker e atalhos de URL.
+// Ponto de entrada: lista deste aparelho, convites, abas, service worker e atalhos de URL.
 
-import { $, toast, pedir } from './util.js';
-import { chamar, conexao, salvarConexao, lerCodigo } from './api.js';
-import { S, aoMudar, eu, iniciar, sair, substituirEstado, pendentes } from './store.js';
+import { $, toast, fecharFolha, aLista } from './util.js';
+import { chamar, conexao, lerConvite, conferirAparelho } from './api.js';
+import { S, aoMudar, eu, iniciar, substituirEstado } from './store.js';
 import { iniciarLista, focarBusca } from './ui-lista.js';
-import { iniciarConfig, aplicarTema, boasVindas } from './ui-config.js';
+import { iniciarConfig, aplicarTema } from './ui-config.js';
+import { abrirEntrada, conviteComAppAberto, conviteGuardado, esquecerConvite, pegarRecado } from './ui-entrada.js';
+import { abrirConvidar, cartaoInstalar } from './ui-convite.js';
 import { abrirCupom } from './ui-cupom.js';
 import { montarHistorico, montarRelatorios, invalidarHistorico } from './ui-hist.js';
 import { iniciarPele } from './pele.js';
+
+// Entrar numa lista, trocar de lista e sair recarregam a página: ela abre sempre do começo, não onde a anterior parou.
+try { history.scrollRestoration = 'manual'; } catch (_) {}
 
 aplicarTema();
 iniciarPele();
 
 const params = new URLSearchParams(location.search);
 
-// Convite: .../#c=<código>. Lê e tira do endereço para não ficar no histórico do navegador.
-function codigoDoEndereco() {
-  const m = location.hash.match(/[#&]c=([^&]+)/);
-  if (!m) return '';
-  try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
-  try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+// Convite: .../#j=<convite>&c=<código>&de=<quem convidou>&p=<para quem> (ou o antigo .../#c=<código de conexão>).
+// Lê e tira do endereço na hora, para não ficar no histórico do navegador. Abrir o link não gasta o convite:
+// só o toque em "Entrar na lista" fala com o servidor.
+function conviteDoEndereco() {
+  const h = location.hash || '';
+  if (!/[#&](j|c)=/.test(h)) return null;
+  try { history.replaceState(history.state, '', location.pathname + location.search); } catch (_) {}
+  const conv = lerConvite(h) || { tipo: 'malformado', motivo: 'link' };
+  if (conv.tipo === 'antigo') { const m = h.match(/[#&]c=([^&]+)/); conv.bruto = m ? m[1] : ''; }
+  return conv;
+}
+
+// Sem lista (ou sem nome) neste aparelho: a tela de entrada, no passo que o convite pedir.
+function telaDeEntrada(conv) {
+  if (conexao() && !eu()) { abrirEntrada('soNome'); return; }
+  if (conv && conv.tipo === 'token') abrirEntrada('convite', conv);
+  else if (conv && conv.tipo === 'codigo') abrirEntrada('codigo', conv);
+  else if (conv && conv.tipo === 'antigo') abrirEntrada('antigo', conv);
+  else {
+    abrirEntrada();
+    if (conv) toast(conv.tipo === 'outro' ? 'Esse convite é de outro servidor e não vale neste app.' : 'Esse link de convite não está certo. Peça outro a quem convidou você.', null, null, { ms: 6000 });
+  }
+}
+
+// O link do convite pode chegar com o app já aberto (o endereço muda só depois do #).
+function chegouConvite() {
+  const conv = conviteDoEndereco();
+  if (!conv) return;
+  if (conexao() && eu()) { if ($('confirm')) $('confirm').hidden = true; conviteComAppAberto(conv); }
+  else telaDeEntrada(conv);
 }
 
 /* ---------- abas ---------- */
@@ -70,14 +99,6 @@ function ligaSW() {
 }
 
 /* ---------- início ---------- */
-async function trocarConexao(nova) {
-  try { await chamar('ping', {}, { con: nova, espera: 20000 }); }
-  catch (e) { toast(e.codigo === 'chave' ? 'O convite foi recusado. Continuo na lista atual.' : 'Não consegui conferir o convite agora. Continuo na lista atual.'); return; }
-  // Mesma planilha, só a chave mudou: fica com a lista e a fila guardadas; o que estava preso sobe com a chave nova.
-  if (nova.u === (conexao() || {}).u) { salvarConexao(nova); location.reload(); return; }
-  sair(); salvarConexao(nova); location.reload();
-}
-
 /* ---------- botão Voltar no APK ---------- */
 // Na casca Android (Capacitor) o Voltar do sistema não mexe no histórico da página sozinho.
 // Com folha aberta, volta no histórico (o 'popstate' fecha a folha, como no navegador); sem nada aberto, minimiza o app.
@@ -93,22 +114,24 @@ function ligaVoltarApk() {
 }
 
 async function comecar() {
-  const cod = codigoDoEndereco();
-  const atual = conexao();
-  if (!atual || !eu()) await boasVindas(cod);
-  else if (cod) {
-    const nova = lerCodigo(cod);
-    if (nova && nova.u === atual.u && nova.k !== atual.k) {
-      pedir('Usar o convite novo?', 'Este convite é da mesma lista, com um código novo. Nada do que está guardado neste aparelho se perde.', 'Usar', () => trocarConexao(nova));
-    } else if (nova && nova.u !== atual.u) {
-      const k = pendentes();
-      pedir('Trocar de lista?', 'Você abriu um convite de outra lista. Este aparelho sai da lista atual e entra na do convite.'
-        + (k ? ` Há ${k} ${k > 1 ? 'alterações que ainda não subiram' : 'alteração que ainda não subiu'} e ${k > 1 ? 'serão perdidas' : 'será perdida'}.` : ''),
-      'Trocar', () => trocarConexao(nova), true);
-    }
+  const doLink = conviteDoEndereco();
+  addEventListener('hashchange', chegouConvite);
+  addEventListener('pageshow', chegouConvite);
+
+  // Sem lista neste aparelho (ou sem nome): só a tela de entrada. Entrar ou criar grava a lista e recarrega a página.
+  if (!conexao() || !eu()) {
+    telaDeEntrada(doLink || conviteGuardado());
+    // Outra janela entrou numa lista enquanto esta esperava: acompanha.
+    addEventListener('storage', e => {
+      if ((e.key === 'mercado:listas' || e.key === 'mercado:ativa' || e.key === null) && !conexao() && conferirAparelho() === 'trocou') location.reload();
+    });
+    return;
   }
+  esquecerConvite();
 
   iniciarLista(); iniciarConfig(); ligaAbas();
+  // "Tenho um convite" na faixa de quem perdeu o acesso (ui-lista.js).
+  addEventListener('mercado:entrada', e => { fecharFolha(); abrirEntrada((e && e.detail) || 'codigo'); });
 
   // Histórico e relatórios dependem das compras: se a última compra (ou a versão do histórico) mudou, recarrega.
   let marca = JSON.stringify([S.estado.ultima, S.base.hv]);
@@ -127,6 +150,16 @@ async function comecar() {
   });
 
   iniciar();
+
+  // Recado da página anterior: acabou de criar a lista, de entrar ou de voltar para ela.
+  const recado = pegarRecado();
+  if (recado) {
+    if (recado.t === 'criou') setTimeout(() => abrirConvidar({ depoisDeCriar: true }), 350);
+    else if (recado.t === 'entrou') { toast('Pronto! Você está na ' + aLista(recado.nome) + '.', null, null, { ms: 5000 }); cartaoInstalar(recado); }
+    else if (recado.t === 'voltou') toast('Pronto! Este celular voltou para a ' + aLista(recado.nome) + '.', null, null, { ms: 5000 });
+    else if (recado.msg) toast(recado.msg);
+  }
+  if (doLink) conviteComAppAberto(doLink);
 
   // Atalhos do ícone do app: ?novo=1 e ?cupom=1.
   if (params.has('novo') || params.has('cupom')) {

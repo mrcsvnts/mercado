@@ -1,23 +1,27 @@
-// Lista do Mercado (versão 7)
-// A planilha vinculada guarda tudo.
-//   Itens       → a lista fixa da casa (o que costumamos comprar) + o estado da compra em andamento
+// Lista do Mercado (versão 8)
+// A planilha vinculada guarda tudo. Cada casa (cada família) tem as suas quatro abas:
+//   Itens       → a lista fixa da casa (o que costumam comprar) + o estado da compra em andamento
 //   Compras     → cada compra finalizada (pelo app ou pelo cupom fiscal)
 //   CompraItens → os produtos de cada compra, com quantidade e preço
 //   Apelidos    → nome do produto no cupom → item da lista (o app aprende a cada cupom)
+// A casa do dono da planilha (casa "0") usa as abas sem sufixo. As outras usam o sufixo "_<id>" (Itens_k7qp3m).
 //
-// Dois caminhos convivem neste arquivo:
-//   1) O app antigo (App.html, servido pelo doGet só para quem abre <url>/exec?k=<chave>) chama as funções por google.script.run.
-//   2) O app novo (PWA) fala por doPost com JSON — veja "API JSON" no fim do arquivo.
-// Para ligar o app novo: rode gerarChave() pelo editor e cole no app o código que aparece no registro.
+// O app (PWA) fala por doPost com JSON — veja "API JSON". O doGet não entrega página nenhuma.
+// Só doGet, doPost e as funções de editor (no fim do arquivo) têm nome sem "_" no fim: o resto não roda de fora.
+// Para ligar a casa do dono: rode gerarChave() pelo editor e cole no app o código que aparece no registro.
+
+// Alvo das funções de editor (apagarCasa, conviteDeSocorro, trocarChave, criarCasaPeloEditor).
+// Edite aqui, salve e rode a função. Elas não recebem argumento e não devolvem nada: só escrevem no registro.
+const ALVO_ID = '';     // id da casa (6 letras e números), como aparece em listarCasas(). Vazio = a casa do dono.
+const ALVO_NOME = '';   // nome da lista que criarCasaPeloEditor() vai criar
 
 const ABA = 'Itens';
 const CAB = ['id', 'secao', 'nome', 'padrao', 'un', 'qtd', 'pego', 'por', 'quando', 'ordem', 'preco'];
-const C = {}; CAB.forEach((k, i) => C[k] = i + 1);           // número da coluna de cada campo
-// O app novo usa duas colunas a mais, no fim. O app antigo continua lendo só as 11 primeiras.
+// As duas últimas colunas ('obs' e 'falta') entraram depois, no fim.
 const CAB_API = CAB.concat(['obs', 'falta']);
 const NCOL = CAB_API.length;
 const I = {}; CAB_API.forEach((k, i) => I[k] = i);           // índice (base 0) de cada campo na linha lida
-let QUEM_API = '';                                           // nome de quem chamou pela API (vazio no app antigo)
+let QUEM_API = '';                                           // nome de quem chamou pela API
 const ABA_COMPRAS = 'Compras';
 // 'tipo' = 'mes' | 'rapida' (vazio nas compras antigas: o app decide pelo tamanho da compra).
 // 'hist' = true no cupom antigo que entrou "só no histórico" (não vira a "última compra" da tela inicial).
@@ -66,24 +70,255 @@ const PISTAS = [
 ];
 
 function doGet(e) {
-  if (e && e.parameter && e.parameter.api) return json_({ ok: true, app: 'mercado', v: versao() });
-  // O app antigo chama as funções deste arquivo por google.script.run, sem passar pela chave da API.
-  // Por isso a página só é entregue a quem abre <url>/exec?k=<chave>. Sem a chave certa: nada.
-  const k = PropertiesService.getScriptProperties().getProperty('chaveApi') || '';
-  if (!k || !e || !e.parameter || String(e.parameter.k || '') !== k) return ContentService.createTextOutput('Mercado');
-  return HtmlService.createHtmlOutputFromFile('App')
-    .setTitle('Mercado')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+  if (e && e.parameter && e.parameter.api) {
+    const c = cab_();
+    return json_({ ok: true, app: 'mercado', v: Number((c ? c.v : loja_().getProperty('versao')) || 0) });
+  }
+  return ContentService.createTextOutput('Mercado');
+}
+
+// =====================================================================
+// Casas: contexto, cabeçalho e travas
+// =====================================================================
+
+// A casa desta execução. Toda aba, Property e chave de cache sai daqui; nenhuma função recebe nome de aba de fora.
+const CASA0 = { id: '0', suf: '', pre: '' };
+let CASA = CASA0;
+const RE_CASA = /^[a-z2-9]{6}$/;
+const RE_IDEM = /^[A-Za-z0-9]{16,40}$/;
+const RE_TOKEN = /^(0|[a-z2-9]{6})-([0-9a-f]{32})$/;
+const RE_COD = /^[A-HJKMNP-Z2-9]{6}$/;
+const LETRAS_CASA = 'abcdefghjkmnpqrstuvwxyz23456789';
+const LETRAS_COD = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+// Limites. Valem também na casa do dono, menos os três do histórico e o teto de cupons por hora (ver abaixo).
+const MAX_CASAS = 40;            // 4 abas por casa: 164 abas, sob o teto de 200 da planilha
+const MAX_CASAS_DIA = 5;
+const RESERVA_MS = 10 * 60 * 1000;   // criação que não terminou em 10 minutos é reserva morta
+const MAX_LOJA = 400000;         // BYTES de Properties (o teto do Google é 500 KB); acima disso não se cria casa
+const MAX_ITENS = 400;
+const MAX_PENDENTES = 8;
+const MAX_PEND_LETRAS = 2000;    // soma do tamanho dos links guardados na espera (igual em app/js/ops.js)
+const MAX_ATIV_BYTES = 3000;     // tamanho da Property 'atividade'
+const MAX_PESSOAS = 8;
+const MAX_APARELHOS = 10;        // por convite, do começo ao fim (renovar o convite não devolve vagas)
+// Orçamento de Properties: cada casa cabe em cerca de 10 KB no pior caso (cabeçalho 2, atividade 3, pendentes 3,
+// opsVistas 1,4, convite 0,7), qualquer que seja o texto que o aparelho mande. 41 casas ficam sob os 500 KB.
+// Histórico das casas criadas pelo app (a do dono não tem teto: a planilha é dele). Passou do teto, saem as compras
+// mais antigas (podaHist_). Com isso cada casa cabe em cerca de 90 mil células, e as 40 sob os 10 milhões da planilha.
+const MAX_COMPRAS = 600;
+const MAX_CI = 6000;
+const MAX_APELIDOS = 2000;
+const MAX_CUPONS_HORA = 10;      // cupons gravados por hora, por casa criada pelo app
+const MAX_TENT = 30;             // tentativas de código curto por hora (todas as casas juntas: o servidor não vê IP)
+const VALE_MS = 7 * 86400000;    // validade do convite, contada da última vez que alguém abriu "Convidar"
+
+function casa_(id) {
+  id = String(id);
+  if (id === '0') return CASA0;
+  if (!RE_CASA.test(id)) throw new Error('Casa inválida.');
+  return { id: id, suf: '_' + id, pre: id + ':' };
+}
+function ck_(n) { return CASA.id + ':' + n; }                 // chave de cache desta casa
+function loja_() { return PropertiesService.getScriptProperties(); }
+function cache_() { return CacheService.getScriptCache(); }
+function erro_(codigo, msg) { return { ok: false, codigo: codigo, erro: msg }; }
+function segredo_() { return Utilities.getUuid().replace(/-/g, ''); }
+
+// Tamanho do texto em bytes (UTF-8): é assim que as Properties são medidas aqui. "ç" vale 2, "中" vale 3.
+function bytes_(s) {
+  s = String(s); let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1; else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+
+// n caracteres sorteados de 'letras' (31 letras: sem viés, descartando os bytes que sobram).
+function sorteia_(letras, n) {
+  let out = '';
+  while (out.length < n) {
+    const h = Utilities.getUuid().replace(/-/g, '');
+    for (let i = 0; i + 1 < h.length && out.length < n; i += 2) {
+      if (i === 12 || i === 16) continue;                     // bytes do UUID que não são sorteados
+      const b = parseInt(h.substr(i, 2), 16);
+      if (b < 248) out += letras.charAt(b % 31);
+    }
+  }
+  return out;
+}
+
+// Idas à SEFAZ por casa e por dia, contadas no cabeçalho ('sef': {d, n, p}), com a trava: o contador dura o dia inteiro
+// (o cache guarda por 6 horas no máximo) e não depende de o cache lembrar. 'n' = leituras pedidas pela pessoa (lerCupom);
+// 'p' = conferências dos cupons guardados (verificarPendentes). A cota de UrlFetch é do script inteiro, de todas as casas.
+// Pede 'quantas' e devolve quantas a casa ainda pode fazer hoje (já descontadas).
+const MAX_SEFAZ_DIA = { n: 30, p: 60 };
+function reservaSefaz_(tipo, quantas) {
+  let dadas = 0;
+  comTravaCasa_(() => {
+    const c = cab_(); const hoje = hoje_();
+    const s = c.sef && c.sef.d === hoje ? { d: hoje, n: Number(c.sef.n) || 0, p: Number(c.sef.p) || 0 } : { d: hoje, n: 0, p: 0 };
+    dadas = Math.max(0, Math.min(Number(quantas) || 0, MAX_SEFAZ_DIA[tipo] - s[tipo]));
+    if (dadas) { s[tipo] += dadas; mudaCab_('sef', s); }
+  }, 15000);
+  return dadas;
+}
+
+// Soma 1 num contador do cache e devolve o total.
+function conta_(chave, seg) {
+  const c = cache_(); let n = 1;
+  try { n = Number(c.get(chave) || 0) + 1; c.put(chave, String(n), seg); } catch (e) {}
+  return n;
+}
+
+// ---------- Cabeçalho da casa (Property 'cab') ----------
+// Um JSON pequeno com tudo o que o poll precisa: k (segredo), v (versão), hv (versão do histórico), esq e esqApi
+// (esquemas), lista, modo, rap (compras rápidas), sec (ordem das seções), pes (pessoas), nome, visto (dia da última
+// escrita), em (criação) e trocas ({d, n}: trocas de chave do dia).
+// Só é gravado dentro da trava de casa (comTravaCasa_). Fora dela é lido do cache ('H:<id>', 60 s).
+const CAMPOS_CAB = {
+  chaveApi: 'k', versao: 'v', histV: 'hv', esquema: 'esq', esquemaApi: 'esqApi', lista: 'lista', listaModo: 'modo',
+  comprasRapidas: 'rap', secoesOrdem: 'sec', pessoas: 'pes', nomeCasa: 'nome',
+};
+let CABS = {};          // memória da execução: id da casa → { o: cabeçalho, txt: texto como está na Property }
+let TRAVADO = false;    // esta execução está com a trava de casa?
+
+function cab_() {
+  const id = CASA.id; const m = CABS[id];
+  if (m) return m.o;
+  const st = loja_(); const nome = CASA.pre + 'cab';
+  let txt = null;
+  if (TRAVADO) txt = st.getProperty(nome);
+  else {
+    const cache = cache_(); const kc = 'H:' + id;
+    try { txt = cache.get(kc); } catch (e) {}
+    if (txt === '-') { CABS[id] = { o: null, txt: null }; return null; }   // casa que não existe: nem lê Property
+    if (!txt) {
+      txt = st.getProperty(nome);
+      if (txt != null) {
+        // Guarda no cache e confere de novo: se alguém gravou no meio (troca de chave, por exemplo), o que foi
+        // para o cache já nasceu velho e é jogado fora. Compara o texto inteiro, não só a versão.
+        try { cache.put(kc, txt, 60); } catch (e) {}
+        const agora = st.getProperty(nome);
+        if (agora !== txt) { try { cache.remove(kc); } catch (e) {} txt = agora; }
+      }
+      if (txt == null && id !== '0') { try { cache.put(kc, '-', 60); } catch (e) {} }
+    }
+  }
+  let o = null;
+  if (txt != null) { try { o = JSON.parse(txt); } catch (e) { o = null; } }
+  if (!o || typeof o !== 'object') { o = null; txt = null; }
+  if (!o && TRAVADO && id === '0') o = migraCasa0_();
+  CABS[id] = { o: o, txt: txt };
+  return o;
+}
+
+// A casa do dono nasceu antes do cabeçalho: na primeira vez, ele é montado com as Properties antigas.
+// Elas ficam onde estão, como cópia, e não são mais lidas (desfazerCab() copia de volta, se um dia precisar).
+function migraCasa0_() {
+  const st = loja_(); const o = {};
+  const k = st.getProperty('chaveApi'); if (k) o.k = String(k);
+  o.v = Number(st.getProperty('versao') || 0); o.hv = Number(st.getProperty('histV') || 0);
+  [['esquema', 'esq'], ['esquemaApi', 'esqApi'], ['lista', 'lista'], ['listaModo', 'modo'], ['comprasRapidas', 'rap']].forEach(par => {
+    const v = st.getProperty(par[0]); if (v != null && v !== '') o[par[1]] = String(v);
+  });
+  const sec = lista_(st.getProperty('secoesOrdem')); if (sec.length) o.sec = sec.map(String);
+  o.pes = lista_(st.getProperty('pessoas')).map(String).slice(-MAX_PESSOAS);
+  return o;
+}
+
+function mudaCab_(campo, valor) {
+  if (!TRAVADO) throw new Error('Erro interno: cabeçalho da casa alterado sem exclusividade.');
+  const c = cab_();
+  if (!c) throw new Error('Esta lista não existe mais.');
+  if (valor == null) delete c[campo]; else c[campo] = valor;
+}
+
+function gravaCab_() {
+  const m = CABS[CASA.id]; if (!m || !m.o) return;
+  const txt = JSON.stringify(m.o);
+  if (txt === m.txt) return;
+  loja_().setProperty(CASA.pre + 'cab', txt);
+  m.txt = txt;
+  try { cache_().remove('H:' + CASA.id); } catch (e) {}
+}
+
+// As Properties desta casa. Os nomes de CAMPOS_CAB são campos do cabeçalho (texto, como sempre foram); qualquer outro
+// nome é uma Property de verdade, com o prefixo da casa. Nunca lê a loja inteira.
+function props_() {
+  const txt = (f, v) => (v == null ? null : (f === 'sec' || f === 'pes' ? JSON.stringify(v) : String(v)));
+  const P = {
+    getProperty: function (n) {
+      const f = CAMPOS_CAB[n];
+      if (!f) return loja_().getProperty(CASA.pre + n);
+      const c = cab_(); return c ? txt(f, c[f]) : null;
+    },
+    setProperty: function (n, v) {
+      const f = CAMPOS_CAB[n];
+      if (!f) { loja_().setProperty(CASA.pre + n, String(v)); return P; }
+      mudaCab_(f, f === 'v' || f === 'hv' ? Number(v) || 0 : (f === 'sec' || f === 'pes' ? lista_(v).map(String) : String(v)));
+      return P;
+    },
+    deleteProperty: function (n) {
+      const f = CAMPOS_CAB[n];
+      if (f) mudaCab_(f, null); else loja_().deleteProperty(CASA.pre + n);
+      return P;
+    },
+    getProperties: function () {
+      const c = cab_() || {}; const o = {};
+      Object.keys(CAMPOS_CAB).forEach(n => { const v = txt(CAMPOS_CAB[n], c[CAMPOS_CAB[n]]); if (v != null) o[n] = v; });
+      return o;
+    },
+  };
+  return P;
+}
+
+// ---------- Travas ----------
+// Trava de casa = a trava de script. Só para gravar dados de uma casa, e só é pega por quem já provou a chave
+// (ou por 'entrar', depois de o convite conferir). Toda seção travada passa por aqui:
+// pega a trava, relê o cabeçalho, roda fn, efetiva a planilha, grava o cabeçalho se mudou e solta.
+// tentar = true: não espera além de esperaMs (lança erro de "trava" se não conseguir).
+function comTravaCasa_(fn, esperaMs, tentar) {
+  if (TRAVADO) return fn();
+  const lock = LockService.getScriptLock();
+  if (tentar) { if (!lock.tryLock(esperaMs)) throw new Error('trava ocupada'); } else lock.waitLock(esperaMs || 15000);
+  TRAVADO = true;
+  delete CABS[CASA.id];
+  try {
+    let r; let certo = false;
+    try { r = fn(); certo = true; }
+    finally {
+      // Planilha antes do cabeçalho: ninguém lê "versão nova" com a planilha ainda antiga.
+      try { SpreadsheetApp.flush(); } catch (e) { if (certo) throw e; }
+      efetivaHist_();
+      gravaCab_();
+    }
+    return r;
+  } finally { TRAVADO = false; lock.releaseLock(); }
+}
+
+// Trava pública = a trava de usuário. Como o app da web roda como o dono, ela é uma segunda trava global, separada da
+// de script: protege o contador de tentativas de código e o registro de casas, e um estranho sem convite nunca segura
+// a trava que o sync usa. Sempre tryLock, e seções de poucos milissegundos.
+// Plano B (se, no Google de verdade, a trava de usuário não se comportar assim): troque para false.
+const TRAVA_PUB_PROPRIA = true;
+function comTravaPub_(ms, fn) {
+  if (!TRAVA_PUB_PROPRIA && TRAVADO) return { ok: true, r: fn() };
+  const lock = TRAVA_PUB_PROPRIA ? LockService.getUserLock() : LockService.getScriptLock();
+  if (!lock.tryLock(TRAVA_PUB_PROPRIA ? ms : Math.min(ms, 1500))) return { ok: false };
+  try { return { ok: true, r: fn() }; } finally { lock.releaseLock(); }
 }
 
 // ---------- Estrutura da planilha ----------
 
 function ss_() { return SpreadsheetApp.getActive(); }
-function aba_(nome) { return ss_().getSheetByName(nome); }
+function aba_(nome) { return ss_().getSheetByName(nome + CASA.suf); }
 
 function criaAba_(nome, cab) {
-  const s = ss_().insertSheet(nome);
+  const s = ss_().insertSheet(nome + CASA.suf);
   s.getRange(1, 1, 1, cab.length).setValues([cab]);
   s.setFrozenRows(1);
   return s;
@@ -97,12 +332,13 @@ function parseQtd_(t) {
   return { n: Number(m[1]) || 1, un: UNIDADES.indexOf(un) >= 0 ? un : 'un' };
 }
 
-// Cria o que falta e converte a planilha das versões anteriores, sem perder itens.
+// Cria o que falta e converte a planilha das versões anteriores, sem perder itens. Só a casa do dono passa por aqui:
+// as outras já nascem no formato final (montaCasa_).
 function prepara_() {
-  const p = PropertiesService.getScriptProperties();
+  if (CASA.id !== '0') return;
+  const p = props_();
   if (p.getProperty('esquema') === '3' && aba_(ABA)) return;
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try {
+  comTravaCasa_(() => {
     if (p.getProperty('esquema') === '3' && aba_(ABA)) return;
     let sh = aba_(ABA);
     if (!sh) {
@@ -137,34 +373,19 @@ function prepara_() {
     p.setProperty('esquema', '3');
     SpreadsheetApp.flush();
     bump_();
-  } finally { lock.releaseLock(); }
+  }, 20000);
 }
 
 function novoId_() { return Utilities.getUuid().slice(0, 8); }
 
+// Sobe a versão da casa (só na memória: o cabeçalho é gravado ao sair da trava) e anota o dia da escrita.
 function bump_() {
-  const p = PropertiesService.getScriptProperties();
-  const v = Number(p.getProperty('versao') || 0) + 1;
-  p.setProperty('versao', String(v));
+  const v = Number(cab_().v || 0) + 1;
+  mudaCab_('v', v); mudaCab_('visto', hoje_());
   return v;
 }
 
-function versao() { return Number(PropertiesService.getScriptProperties().getProperty('versao') || 0); }
-
-// Quem está usando. Na API o nome vem do app. No app antigo sai do e-mail da conta:
-// se existir a Property 'nomes' (JSON {"email":"Nome"}), usa ela; senão, o começo do e-mail.
-function quem_() {
-  if (QUEM_API) return QUEM_API;
-  let e = '';
-  try { e = (Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (err) {}
-  if (!e) return '';
-  try {
-    const m = JSON.parse(PropertiesService.getScriptProperties().getProperty('nomes') || '{}');
-    if (m[e]) return String(m[e]);
-  } catch (err) {}
-  const n = (e.split('@')[0].match(/^[a-z]+/) || [''])[0];
-  return n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Alguém';
-}
+function versao_() { const c = cab_(); return c ? Number(c.v || 0) : 0; }
 
 function num_(v) { const n = Number(v); return isNaN(n) ? 0 : n; }
 function hoje_() { return Utilities.formatDate(new Date(), 'America/Recife', 'yyyy-MM-dd'); }
@@ -199,8 +420,7 @@ function bumpHist_() { HIST_MUDOU = true; }
 function efetivaHist_() {
   if (!HIST_MUDOU) return;
   HIST_MUDOU = false;
-  const p = PropertiesService.getScriptProperties();
-  p.setProperty('histV', String(Number(p.getProperty('histV') || 0) + 1));
+  mudaCab_('hv', Number(cab_().hv || 0) + 1);
 }
 
 // A "última compra" da tela inicial: a última linha da aba que não é cupom antigo guardado só no histórico.
@@ -227,61 +447,24 @@ function linhaDe_(sh, id) {
   return 0;
 }
 
+// Seção que grava na casa: roda fn com a trava e sobe a versão (se fn não lançar erro).
 function comTrava_(fn) {
   prepara_();
-  const lock = LockService.getScriptLock(); lock.waitLock(15000);
-  let r;
-  // flush antes de subir a versão e de soltar a trava: quem entrar depois já lê a planilha gravada.
-  try {
-    try { r = fn(); SpreadsheetApp.flush(); } finally { efetivaHist_(); }
-    bump_();
-  } finally { lock.releaseLock(); }
-  return r === undefined ? estado() : r;
+  return comTravaCasa_(() => { const r = fn(); bump_(); return r; }, 15000);
 }
 
 // ---------- Estado da lista ----------
 
-function estado() {
-  prepara_();
-  const itens = linhas_(ABA, CAB.length).filter(r => r[0]).map(r => ({
-    id: String(r[0]), secao: r[1], nome: String(r[2]), padrao: num_(r[3]), un: r[4] || 'un',
-    qtd: r[5] === '' ? num_(r[3]) : num_(r[5]), pego: r[6] === true || r[6] === 'TRUE',
-    por: r[7] || '', ordem: num_(r[9]), preco: r[10] === '' ? null : num_(r[10]),
-  }));
-  itens.sort((a, b) => a.ordem - b.ordem);
-  const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
-  const u = ultimaCompra_(comp);
-  return {
-    itens: itens, versao: versao(), secoes: SECOES, unidades: UNIDADES, eu: quem_(),
-    ultima: u ? { data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] } : null,
-    mercados: mercados_(comp), pendentes: pendentes_(), pistas: PISTAS,
-    aberta: listaAberta_(comp, itens),
-  };
-}
-
-function listaAberta_(comp, itens) {
-  const v = PropertiesService.getScriptProperties().getProperty('lista');
-  if (v) return v !== 'fechada';
-  return !comp.length || itens.some(i => i.pego);   // antes da versão 4: fechada se já houve compra e nada está marcado
-}
-
-// Lista fechada depois de finalizar; abre de novo com o que vocês costumam comprar.
-// Fechar também encerra a "compra rápida" (Property 'listaModo'): a próxima lista nasce normal.
-function fecharLista_() { const p = PropertiesService.getScriptProperties(); p.setProperty('lista', 'fechada'); p.deleteProperty('listaModo'); }
-function abrirLista() {
-  return comTrava_(() => { reiniciar_(); const p = PropertiesService.getScriptProperties(); p.setProperty('lista', 'aberta'); p.deleteProperty('listaModo'); });
-}
+// Lista fechada depois de finalizar; abre de novo com o que a casa costuma comprar.
+// Fechar também encerra a "compra rápida" (campo 'modo'): a próxima lista nasce normal.
+function fecharLista_() { const p = props_(); p.setProperty('lista', 'fechada'); p.deleteProperty('listaModo'); }
 // Compra rápida em andamento? (a lista começa vazia e só entra o que a pessoa põe; ver 'abrirLista' em aplicaOp_)
-function modoRapida_() { return PropertiesService.getScriptProperties().getProperty('listaModo') === 'rapida'; }
-// Ids das últimas compras finalizadas como compra rápida (Property 'comprasRapidas', no máximo 12).
+function modoRapida_() { return props_().getProperty('listaModo') === 'rapida'; }
+// Ids das últimas compras finalizadas como compra rápida (campo 'rap', no máximo 12).
 // O cupom que substitui uma delas atualiza preços, mas não a quantidade de costume da lista do mês.
-function comprasRapidas_() { return String(PropertiesService.getScriptProperties().getProperty('comprasRapidas') || '').split(',').filter(String); }
+function comprasRapidas_() { return String(props_().getProperty('comprasRapidas') || '').split(',').filter(String); }
 function anotaCompraRapida_(id) {
-  PropertiesService.getScriptProperties().setProperty('comprasRapidas', comprasRapidas_().concat([String(id)]).slice(-12).join(','));
-}
-// Volta a lista para fechada (aberta sem querer). Só desmarca; não mexe no histórico.
-function fecharLista() {
-  return comTrava_(() => { reiniciar_(); fecharLista_(); });
+  props_().setProperty('comprasRapidas', comprasRapidas_().concat([String(id)]).slice(-12).join(','));
 }
 
 function mercados_(comp) {
@@ -289,111 +472,13 @@ function mercados_(comp) {
   return Object.keys(m).sort((a, b) => m[b] - m[a]);
 }
 
-// Mantido para quem abrir a versão antiga em cache.
-function listar() { return estado(); }
-
-function marcar(id, valor) {
-  return comTrava_(() => {
-    const sh = aba_(ABA); const l = linhaDe_(sh, id); if (!l) return;
-    sh.getRange(l, C.pego, 1, 3).setValues([[!!valor, valor ? quem_() : '', valor ? new Date() : '']]);
-    // Como no app novo: pegar o item desfaz o "não tinha" (coluna que o app antigo não conhece).
-    if (valor && temApi_() && sh.getMaxColumns() >= NCOL) sh.getRange(l, I.falta + 1).setValue(false);
-  });
-}
-
-// Ajuste só desta compra (quantidade e/ou preço).
-function ajustar(id, qtd, preco) {
-  return comTrava_(() => {
-    const sh = aba_(ABA); const l = linhaDe_(sh, id); if (!l) return;
-    if (qtd != null) sh.getRange(l, C.qtd).setValue(Math.max(0, num_(qtd)));
-    if (preco !== undefined) sh.getRange(l, C.preco).setValue(preco === null || preco === '' ? '' : num_(preco));
-  });
-}
-
-// Cria ou altera um item da lista fixa. d = {nome, secao, padrao, un, qtd, preco}
-function salvarItem(id, d) {
-  const nome = String(d.nome || '').trim();
-  if (!nome) throw new Error('Escreva o nome do item.');
-  const secao = SECOES.indexOf(d.secao) >= 0 ? d.secao : 'Outros';
-  const un = UNIDADES.indexOf(d.un) >= 0 ? d.un : 'un';
-  const padrao = Math.max(0, num_(d.padrao));
-  const qtd = d.qtd == null ? padrao : Math.max(0, num_(d.qtd));
-  const preco = d.preco === '' || d.preco == null ? '' : num_(d.preco);
-  return comTrava_(() => {
-    const sh = aba_(ABA);
-    const l = id ? linhaDe_(sh, id) : 0;
-    if (l) {
-      sh.getRange(l, C.secao, 1, 3).setValues([[secao, nome, padrao]]);
-      sh.getRange(l, C.un, 1, 2).setValues([[un, qtd]]);
-      sh.getRange(l, C.preco).setValue(preco);
-    } else {
-      const ordens = linhas_(ABA, CAB.length).map(r => num_(r[9]));
-      sh.appendRow([novoId_(), secao, nome, padrao, un, qtd, false, '', '', (ordens.length ? Math.max.apply(null, ordens) : 0) + 1, preco]);
-    }
-  });
-}
-
-function remover(id) {
-  return comTrava_(() => { const sh = aba_(ABA); const l = linhaDe_(sh, id); if (l) sh.deleteRow(l); });
-}
-
-// Volta a lista ao normal: nada pego, cada item com a quantidade de costume.
-function reiniciar_() {
-  const sh = aba_(ABA); const n = sh.getLastRow() - 1; if (n < 1) return;
-  const pad = sh.getRange(2, C.padrao, n, 1).getValues();
-  sh.getRange(2, C.qtd, n, 1).setValues(pad);
-  const v = []; for (let i = 0; i < n; i++) v.push([false, '', '']);
-  sh.getRange(2, C.pego, n, 3).setValues(v);
-  // Colunas do app novo (observação e "não tinha"), se já existirem.
-  if (temApi_()) {
-    const z = []; for (let i = 0; i < n; i++) z.push(['', false]);
-    sh.getRange(2, CAB.length + 1, n, 2).setValues(z);
-  }
-}
-
-// Numa compra rápida, limpar esvazia a compra (quantidade 0 em tudo) em vez de trazer a lista do mês.
-function limparMarcacoes() {
-  return comTrava_(() => {
-    reiniciar_();
-    if (!modoRapida_()) return;
-    const sh = aba_(ABA); const n = sh.getLastRow() - 1; if (n < 1) return;
-    const z = []; for (let i = 0; i < n; i++) z.push([0]);
-    sh.getRange(2, C.qtd, n, 1).setValues(z);
-  });
-}
-
-// ---------- Finalizar compra (pelo app) ----------
-
-// info = {data:'yyyy-mm-dd', mercado, total}
-function finalizar(info) {
-  return comTrava_(() => {
-    // Só o que está na compra: item pego com quantidade 0 (marcado por um celular com a tela atrasada) não entra.
-    const itens = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE') && (r[5] === '' ? num_(r[3]) : num_(r[5])) > 0);
-    if (!itens.length) throw new Error('Nenhum item foi marcado como pego.');
-    const id = novoId_();
-    const data = /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje_();
-    const ci = itens.map(r => {
-      const q = r[5] === '' ? num_(r[3]) : num_(r[5]); const unit = r[10] === '' ? '' : num_(r[10]);
-      return [id, data, r[0], r[2], r[1], q, r[4] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100, ''];
-    });
-    const soma = ci.reduce((s, r) => s + (r[8] === '' ? 0 : r[8]), 0);
-    const total = info.total === '' || info.total == null ? soma : num_(info.total);
-    anexaCI_(ci);
-    anexaCompra_([id, data, String(info.mercado || '').trim(), Math.round(total * 100) / 100, ci.length, quem_(), 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes']);
-    if (modoRapida_()) anotaCompraRapida_(id);
-    bumpHist_();
-    reiniciar_();
-    fecharLista_();
-  });
-}
-
 // ---------- Histórico ----------
 
-function historico() {
+function historico_() {
   prepara_();
   // A versão é lida ANTES dos dados: se o outro celular mudar o histórico no meio da leitura, a resposta sai com a
   // versão antiga e o app busca de novo (o contrário deixaria a cópia velha marcada como em dia).
-  const hv = Number(PropertiesService.getScriptProperties().getProperty('histV') || 0);
+  const hv = Number((cab_() || {}).hv || 0);
   const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(r => r[0]).map(r => ({
     id: String(r[0]), data: dataTxt_(r[1]), mercado: String(r[2] || ''), total: num_(r[3]),
     itens: num_(r[4]), por: r[5] || '', origem: r[6] || 'app',
@@ -413,15 +498,58 @@ function historico() {
   return { compras: compras, itens: itens, tipos: tipos, hv: hv };
 }
 
+// Tira a compra do histórico. Os itens dela saem numa escrita só (não uma chamada à planilha por linha).
 function excluirCompra_(id) {
+  id = String(id);
   const comp = aba_(ABA_COMPRAS); const l = linhaDe_(comp, id); if (l) comp.deleteRow(l);
-  const ci = aba_(ABA_CI); const n = ci.getLastRow() - 1; if (n < 1) { bumpHist_(); return; }
-  const ids = ci.getRange(2, 1, n, 1).getValues();
-  for (let i = n - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) ci.deleteRow(i + 2);
+  const ci = aba_(ABA_CI);
+  const v = linhas_(ABA_CI, CAB_CI.length); const fica = v.filter(r => String(r[0]) !== id);
+  if (fica.length < v.length) {
+    garanteColunas_(ci, CAB_CI.length);
+    if (fica.length) ci.getRange(2, 1, fica.length, CAB_CI.length).setValues(fica);
+    ci.getRange(2 + fica.length, 1, v.length - fica.length, CAB_CI.length).clearContent();
+  }
   bumpHist_();
 }
 
-function excluirCompra(id) { comTrava_(() => { excluirCompra_(id); }); return historico(); }
+// Regrava uma aba de histórico com as linhas que ficam (as de cima) e limpa o que sobrou embaixo.
+function regrava_(sh, antes, fica, ncol) {
+  garanteColunas_(sh, ncol);
+  if (fica.length) sh.getRange(2, 1, fica.length, ncol).setValues(fica);
+  if (antes > fica.length) sh.getRange(2 + fica.length, 1, antes - fica.length, ncol).clearContent();
+}
+
+// Teto do histórico das casas criadas pelo app (chamar com a trava, depois de gravar uma compra). Passou de
+// MAX_COMPRAS compras ou de MAX_CI produtos, saem as compras mais antigas (pela data) até sobrar 90% do teto.
+// 'manter' = a compra que acabou de entrar, que nunca sai. A casa do dono não tem teto.
+function podaHist_(manter) {
+  if (CASA.id === '0') return;
+  const sc = aba_(ABA_COMPRAS); const sci = aba_(ABA_CI);
+  if (sc.getLastRow() - 1 <= MAX_COMPRAS && sci.getLastRow() - 1 <= MAX_CI) return;
+  const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length); const ci = linhas_(ABA_CI, CAB_CI.length);
+  const porCompra = {}; let nci = 0;
+  ci.forEach(r => { if (!temId_(r)) return; nci++; porCompra[String(r[0])] = (porCompra[String(r[0])] || 0) + 1; });
+  let nc = comp.filter(temId_).length;
+  const velhas = comp.map((r, i) => ({ id: String(r[0]), d: dataTxt_(r[1]), i: i }))
+    .filter(x => x.id && x.id !== String(manter))
+    .sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.i - b.i));
+  const sai = {};
+  for (let k = 0; k < velhas.length && (nc > 0.9 * MAX_COMPRAS || nci > 0.9 * MAX_CI); k++) {
+    sai[velhas[k].id] = true; nc--; nci -= porCompra[velhas[k].id] || 0;
+  }
+  regrava_(sc, comp.length, comp.filter(r => temId_(r) && !sai[String(r[0])]), CAB_COMPRAS.length);
+  regrava_(sci, ci.length, ci.filter(r => temId_(r) && !sai[String(r[0])]), CAB_CI.length);
+  bumpHist_();
+}
+
+// O mesmo para os apelidos (nome no cupom → item): ficam os aprendidos por último.
+function podaApelidos_() {
+  if (CASA.id === '0') return;
+  const ap = aba_(ABA_APELIDOS);
+  if (ap.getLastRow() - 1 <= MAX_APELIDOS) return;
+  const v = linhas_(ABA_APELIDOS, 2);
+  regrava_(ap, v.length, v.filter(temId_).slice(-Math.floor(0.9 * MAX_APELIDOS)), 2);
+}
 
 // ---------- Cupom fiscal (NFC-e da SEFAZ-PE) ----------
 
@@ -442,6 +570,9 @@ function urlSegura_(url) {
 
 // Confere o HOST do link (não a string inteira): só a SEFAZ-PE. Devolve '' se serve, ou o motivo. Igual em app/js/ops.js.
 function erroDoLink_(url) {
+  if (String(url || '').trim().length > 400) return 'Isso não parece o link do QR do cupom.';
+  // O link do QR só tem letras, números e sinais comuns. Fora disso (acento, aspas, barra invertida) não é ele.
+  if (/[^\x20-\x7e]|["\\]/.test(String(url || '').trim())) return 'Isso não parece o link do QR do cupom.';
   const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i);
   if (!m) return 'Isso não parece o link do QR do cupom.';
   if (!/(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1])) return 'Por enquanto o app só lê cupom de Pernambuco (SEFAZ-PE).';
@@ -541,8 +672,10 @@ function apelidos_() {
 }
 
 // Passo 1: lê o cupom e sugere o cruzamento, sem gravar nada.
-function lerCupom(url) {
+function lerCupom_(url) {
   prepara_();
+  // No máximo 30 leituras por dia por casa (só conta o que vai mesmo à SEFAZ).
+  if (!erroDoLink_(url) && !reservaSefaz_('n', 1)) throw new Error('Muitos cupons lidos hoje. Tente de novo amanhã.');
   let nota;
   try { nota = baixarNota_(url); }
   catch (e) {
@@ -552,14 +685,14 @@ function lerCupom(url) {
         : 'Não consegui buscar esse cupom na SEFAZ agora. Ele é de meses atrás, então o app não guarda para depois: tente ler de novo mais tarde.');
       v.velho = true; throw v;
     }
-    if (e.pendente) guardarCupom(url);
+    if (e.pendente) guardarCupom_(url);
     throw e;
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(nota.data) || nota.data > hoje_()) nota.data = hoje_();
   const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
   nota.jaImportado = compras.some(r => r[7] && String(r[7]) === nota.chave);
   // Campos opcionais (o app em cache ignora). 'antiga': cupom de mais de 3 dias, que entra só no histórico
-  // (ver confirmarCupom; calculado mais abaixo, depois de cruzar os produtos com a lista).
+  // (ver confirmarCupom_; calculado mais abaixo, depois de cruzar os produtos com a lista).
   // 'tipo': palpite de compra do mês ou rápida. 'parecida': já existe um cupom desse dia com o mesmo valor.
   nota.tipo = palpiteTipo_(nota.linhas.length);
   nota.parecida = !nota.jaImportado && compras.some(r => r[6] === 'cupom' && dataTxt_(r[1]) === nota.data && Math.abs(num_(r[3]) - nota.total) < 0.005);
@@ -582,7 +715,7 @@ function lerCupom(url) {
   nota.substituir = alvo ? { id: String(alvo[0]), total: num_(alvo[3]), mercado: String(alvo[2]), data: dataTxt_(alvo[1]) } : null;
   // Campo opcional (o app em cache ignora): a compra a substituir foi uma compra rápida.
   if (alvo && tipoDaLinha_(alvo) === 'rapida') nota.substituir.rapida = true;
-  const itens = estado().itens;
+  const itens = linhas_(ABA, CAB.length).filter(temId_).map(r => ({ id: String(r[0]), nome: String(r[2]) }));
   const ids = {}; itens.forEach(i => ids[i.id] = true);
   const ap = apelidos_();
   nota.linhas.forEach(l => {
@@ -610,7 +743,7 @@ function antiga_(data) { return diasEntre_(data, hoje_()) > 3; }
 // a nota é dos dias em que os itens foram pegos (um dia de folga para cada lado). É a compra de sábado cujo cupom só
 // foi lido na quinta: não é "cupom antigo", é a compra de agora. noCupom: {idDoItem: true}.
 function cupomDaCompraAberta_(data, noCupom) {
-  if (PropertiesService.getScriptProperties().getProperty('lista') === 'fechada') return false;
+  if (props_().getProperty('lista') === 'fechada') return false;
   const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && verdade_(r[6]));
   if (!pegos.length || !pegos.some(r => noCupom[String(r[0])])) return false;
   const dias = pegos.map(r => {
@@ -647,6 +780,8 @@ function anexaCI_(ci) {
   if (!ci.length) return;
   const sci = aba_(ABA_CI); garanteColunas_(sci, CAB_CI.length);
   const l = sci.getLastRow() + 1; garanteLinhas_(sci, l + ci.length - 1);
+  // Texto livre fica como texto (id da compra e do item, nome, seção e nome no cupom).
+  [1, 3, 4, 5, 10].forEach(c => sci.getRange(l, c, ci.length, 1).setNumberFormat('@'));
   sci.getRange(l, 1, ci.length, CAB_CI.length).setValues(ci);
 }
 
@@ -664,131 +799,177 @@ function anexaCI_(ci) {
 // a nota tem mais de 3 dias e não é da compra aberta (cupomDaCompraAberta_). Vale também para a nota antiga que
 // SUBSTITUI uma compra lançada pelo app: troca a compra no histórico e não reescreve a lista de agora.
 // opc.tipo ('mes' | 'rapida') diz o que foi a compra; sem ele: herda da compra substituída, ou vale o palpite pelo tamanho.
-let ULTIMO_CUPOM = null;   // o que o último confirmarCupom decidiu (a API usa para a atividade)
-function confirmarCupom(nota, decisoes, opc) {
-  opc = opc || {}; nota = nota || {}; decisoes = Array.isArray(decisoes) ? decisoes : [];
-  return comTrava_(() => {
+function confirmarCupom_(nota, decisoes, opc) {
+  opc = opc && typeof opc === 'object' ? opc : {}; nota = nota && typeof nota === 'object' ? nota : {};
+  // Nada do que vem do aparelho chega à planilha sem passar por num_, celula_, lista fechada ou regex.
+  decisoes = (Array.isArray(decisoes) ? decisoes : []).filter(d => d && typeof d === 'object').slice(0, 150);
+  const mercado = celula_(nota.mercado, 60); const totalNota = num_(nota.total);
+  const chave = /^\d{44}$/.test(String(nota.chave || '')) ? String(nota.chave) : '';
+  const substId = idLimpo_(opc.substituirId);
+  const url = String(nota.url || '').slice(0, 400);
+  let res = null;
+  comTrava_(() => {
+    // Teto de cupons gravados por hora, só nas casas criadas pelo app (na do dono, guardar uma pilha de cupons antigos
+    // é uso normal). Conta o cupom que entrou, não a tentativa recusada ("já foi importado" não gasta).
+    const kCup = ck_('cup:' + Math.floor(Date.now() / 3600000));
+    if (CASA.id !== '0') {
+      let nCup = 0; try { nCup = Number(cache_().get(kCup) || 0); } catch (e) {}
+      if (nCup >= MAX_CUPONS_HORA) throw new Error('Muitos cupons importados agora. Tente daqui a uma hora.');
+    }
     const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
-    const chave = String(nota.chave || '');
     let data = /^\d{4}-\d{2}-\d{2}$/.test(String(nota.data || '')) ? String(nota.data) : hoje_();
     if (data > hoje_()) data = hoje_();
     if (chave && compras.some(r => String(r[7]) === chave)) throw new Error('Esse cupom já foi importado.');
     // Sem chave não dá para conferir pela chave: recusa o cupom igual (mesmo dia, mesmo mercado, mesmo valor).
-    if (!chave && compras.some(r => r[6] === 'cupom' && dataTxt_(r[1]) === data && String(r[2]) === String(nota.mercado || '') && Math.abs(num_(r[3]) - num_(nota.total)) < 0.005)) {
+    if (!chave && compras.some(r => r[6] === 'cupom' && dataTxt_(r[1]) === data && String(r[2]) === mercado && Math.abs(num_(r[3]) - totalNota) < 0.005)) {
       throw new Error('Esse cupom já foi importado.');
     }
-    const noCupom = {}; decisoes.forEach(d => { if (d && d.acao === 'item' && d.itemId) noCupom[String(d.itemId)] = true; });
+    const noCupom = {}; decisoes.forEach(d => { const i = idLimpo_(d.itemId); if (d.acao === 'item' && i) noCupom[i] = true; });
     const soHist = opc.soHistorico != null ? opc.soHistorico === true : (antiga_(data) && !cupomDaCompraAberta_(data, noCupom));
     const rapidas = comprasRapidas_();
-    const subst = opc.substituirId ? compras.filter(r => String(r[0]) === String(opc.substituirId))[0] : null;
+    const subst = substId ? compras.filter(r => String(r[0]) === substId)[0] : null;
     const ult = ultimaCompra_(compras);
     const eraUltima = !!(subst && ult && String(ult[0]) === String(subst[0]));
     const tipoSubst = subst ? tipoDaLinha_(subst, rapidas) : '';
-    if (opc.substituirId) excluirCompra_(opc.substituirId);
-    const sh = aba_(ABA); const ap = aba_(ABA_APELIDOS); const apMap = apelidos_();
+    if (substId) excluirCompra_(substId);
+    const ap = aba_(ABA_APELIDOS); const apMap = apelidos_();
     const cid = novoId_();
-    const ordens = linhas_(ABA, CAB.length).map(r => num_(r[9])); let ord = ordens.length ? Math.max.apply(null, ordens) : 0;
+    // A aba Itens inteira na memória: uma leitura e uma escrita, qualquer que seja o tamanho do cupom.
+    const t = tabela_();
+    let ord = 0; let nItens = 0;
+    t.linhas.forEach(r => { if (temId_(r)) nItens++; ord = Math.max(ord, num_(r[I.ordem])); });
     const rap = modoRapida_();   // compra rápida aberta: o que o cupom cria ou atualiza não entra nela
-    const semPadrao = opc.substituirId ? tipoSubst === 'rapida' : rap;
+    const semPadrao = substId ? tipoSubst === 'rapida' : rap;
     // Se a compra ainda estava aberta na lista, o cupom a encerra (ver as regras acima da função).
-    const pegos = linhas_(ABA, CAB.length).filter(r => r[0] && (r[6] === true || r[6] === 'TRUE'));
-    let encerra = pegos.length > 0 && !opc.substituirId && !soHist;
+    const pegos = t.linhas.filter(r => temId_(r) && verdade_(r[I.pego]));
+    let encerra = pegos.length > 0 && !substId && !soHist;
     if (encerra && rap) encerra = pegos.some(r => noCupom[String(r[0])]);
     const ci = []; const apNovos = []; const porCupom = {}; const porNome = {};
     decisoes.forEach(d => {
-      let id = d.itemId || ''; let nome = d.nome || nomeBonito_(d.nomeCupom); let secao = d.secao;
+      let id = idLimpo_(d.itemId);
+      let nome = celula_(d.nome, 60) || celula_(nomeBonito_(d.nomeCupom), 60);
+      let secao = SECOES.indexOf(d.secao) >= 0 ? d.secao : '';
       const un = UNIDADES.indexOf(d.un) >= 0 ? d.un : 'un';
-      if (d.acao === 'novo') {
-        id = novoId_();
-        const pad = semPadrao || soHist ? 0 : (un === 'un' ? Math.max(1, Math.round(d.qtd)) : 1);
-        sh.appendRow([id, SECOES.indexOf(secao) >= 0 ? secao : 'Outros', nome, pad, un, rap ? 0 : pad, false, '', '', ++ord, d.unit]);
-      } else if (d.acao === 'item') {
-        const l = linhaDe_(sh, id);
-        if (l) {
-          const r = sh.getRange(l, 1, 1, CAB.length).getValues()[0];
-          nome = r[2]; secao = r[1];
-          if (!soHist || r[10] === '' || r[10] == null) sh.getRange(l, C.preco).setValue(d.unit);
-          if (opc.atualizarPadrao && !semPadrao && !soHist) sh.getRange(l, C.padrao, 1, 3).setValues([[d.qtd, un, rap ? (r[5] === '' ? 0 : r[5]) : d.qtd]]);
+      const qtd = num_(d.qtd); const unit = num_(d.unit); const total = num_(d.total);
+      let acao = d.acao === 'novo' || d.acao === 'item' ? d.acao : 'so';
+      if (acao === 'novo' && nItens >= MAX_ITENS) acao = 'so';        // lista no limite: o produto fica só no histórico
+      if (acao === 'novo') {
+        id = novoId_(); nItens++;
+        const pad = semPadrao || soHist ? 0 : (un === 'un' ? Math.max(1, Math.round(qtd)) : 1);
+        t.linhas.push([id, secao || 'Outros', nome, pad, un, rap ? 0 : pad, false, '', '', ++ord, unit, '', false]);
+        suja_(t, t.linhas.length - 1);
+      } else if (acao === 'item') {
+        const i = idx_(t, id);
+        if (i >= 0) {
+          const r = t.linhas[i];
+          nome = String(r[I.nome]); secao = r[I.secao];
+          if (!soHist || r[I.preco] === '' || r[I.preco] == null) r[I.preco] = unit;
+          if (opc.atualizarPadrao && !semPadrao && !soHist) { r[I.padrao] = qtd; r[I.un] = un; r[I.qtd] = rap ? (r[I.qtd] === '' ? 0 : r[I.qtd]) : qtd; }
+          suja_(t, i);
         }
-      } else { id = ''; secao = d.secao || adivinhaSecao_(d.nomeCupom); }
-      if (id) {
-        const k = normaliza_(d.nomeCupom);
-        if (apMap[k] !== id) { apNovos.push([k, id]); apMap[k] = id; porCupom[k] = id; porNome[normaliza_(nomeBonito_(d.nomeCupom))] = id; }
-      }
-      ci.push([cid, data, id, nome, secao || 'Outros', d.qtd, un, d.unit, d.total, texto_(d.nomeCupom, 80)]);
+      } else { id = ''; secao = secao || adivinhaSecao_(d.nomeCupom); }
+      const k = normaliza_(d.nomeCupom);
+      if (id && k && apMap[k] !== id) { apNovos.push([k, id]); apMap[k] = id; porCupom[k] = id; porNome[normaliza_(nomeBonito_(d.nomeCupom))] = id; }
+      ci.push([cid, data, id, nome, secao || 'Outros', qtd, un, unit, total, celula_(d.nomeCupom, 80)]);
     });
+    const nCostume = t.linhas.filter(r => temId_(r) && num_(r[I.padrao]) > 0).length;
+    const palpite = n => (n >= Math.max(8, 0.4 * nCostume) ? 'mes' : 'rapida');   // a mesma conta de palpiteTipo_
+    if (encerra) reiniciaMem_(t);
+    gravaTabela_(t);
     if (apNovos.length) {
       const l = ap.getLastRow() + 1; garanteLinhas_(ap, l + apNovos.length - 1);
-      ap.getRange(l, 1, apNovos.length, 2).setValues(apNovos);
+      ap.getRange(l, 1, apNovos.length, 2).setNumberFormat('@').setValues(apNovos);
       religaOrfaos_(porCupom, porNome);
+      podaApelidos_();
     }
     anexaCI_(ci);
     const tipo = (opc.tipo === 'mes' || opc.tipo === 'rapida') ? opc.tipo
-      : opc.substituirId ? (tipoSubst || 'mes')
-        : soHist ? palpiteTipo_(ci.length) : rap ? 'rapida' : encerra ? 'mes' : palpiteTipo_(ci.length);
-    anexaCompra_([cid, data, nota.mercado || '', nota.total, ci.length, quem_(), 'cupom', chave, new Date(), tipo, soHist && !eraUltima ? true : '']);
-    if (tipo === 'rapida' && opc.substituirId) anotaCompraRapida_(cid);
-    removerPendente_(nota.url);
-    if (encerra) { reiniciar_(); fecharLista_(); }
+      : substId ? (tipoSubst || 'mes')
+        : soHist ? palpite(ci.length) : rap ? 'rapida' : encerra ? 'mes' : palpite(ci.length);
+    anexaCompra_([cid, data, mercado, totalNota, ci.length, QUEM_API, 'cupom', chave, new Date(), tipo, soHist && !eraUltima ? true : '']);
+    if (tipo === 'rapida' && substId) anotaCompraRapida_(cid);
+    podaHist_(cid);
+    if (CASA.id !== '0') conta_(kCup, 3900);
+    removerPendente_(url);
+    if (encerra) fecharLista_();
     bumpHist_();
-    ULTIMO_CUPOM = { soHist: soHist, tipo: tipo };
+    // Cupom antigo (só histórico) não é "finalizou a compra": o outro celular vê "guardou um cupom antigo".
+    atividade_([{ q: QUEM_API, t: soHist ? 'importou' : 'finalizou', n: mercado.slice(0, 40), em: Date.now() }]);
+    res = { soHist: soHist, tipo: tipo };
   });
+  return res;
 }
 
 // Confere, no máximo a cada 20 minutos, se a SEFAZ já liberou os cupons guardados.
-function verificarPendentes() {
-  const l = pendentes_(); const agora = Date.now(); let mudou = false;
-  l.forEach(p => {
+// A conversa com a SEFAZ acontece fora da trava; só a anotação do resultado é travada.
+// Cada conferência é uma ida à SEFAZ e conta no teto do dia da casa (reservaSefaz_): guardar, conferir e descartar
+// em laço não passa dele. O que ficou sem vez hoje continua na espera, sem 'checado', e é conferido outro dia.
+function verificarPendentes_() {
+  const agora = Date.now(); const mud = []; const ir = [];
+  pendentes_().forEach(p => {
+    const m = {};
     // Mais de 3 dias esperando: para de tentar sozinho ('velho'; o app oferece tentar de novo ou desistir).
-    if (!p.pronto && !p.velho && p.em && diasEntre_(p.em, hoje_()) > 3) { p.velho = true; mudou = true; }
-    if (p.pronto || p.velho || (p.checado && agora - p.checado < 20 * 60 * 1000)) return;
-    p.checado = agora; mudou = true;
-    try { baixarNota_(p.url); p.pronto = true; } catch (e) {}
+    if (!p.pronto && !p.velho && p.em && diasEntre_(p.em, hoje_()) > 3) m.velho = true;
+    if (!(p.pronto || p.velho || m.velho || (p.checado && agora - p.checado < 20 * 60 * 1000))) ir.push({ url: p.url, m: m });
+    else if (m.velho) mud.push({ url: p.url, m: m });
   });
-  if (mudou) { PropertiesService.getScriptProperties().setProperty('pendentes', JSON.stringify(l)); bump_(); }
-  return estado();
+  const dadas = ir.length ? reservaSefaz_('p', ir.length) : 0;
+  ir.slice(0, dadas).forEach(x => {
+    x.m.checado = agora;
+    try { baixarNota_(x.url); x.m.pronto = true; } catch (e) {}
+    mud.push(x);
+  });
+  if (!mud.length) return;
+  comTravaCasa_(() => {
+    const l = pendentes_();
+    mud.forEach(x => { const p = l.filter(q => q.url === x.url)[0]; if (p) Object.assign(p, x.m); });
+    props_().setProperty('pendentes', JSON.stringify(l));
+    bump_();
+  }, 15000);
 }
 
-// Cupons que a SEFAZ ainda não liberou ficam guardados para tentar depois.
+// Cupons que a SEFAZ ainda não liberou ficam guardados para tentar depois (no máximo 8 por casa).
 function pendentes_() {
-  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('pendentes') || '[]'); } catch (e) { return []; }
+  return lista_(props_().getProperty('pendentes')).filter(p => p && typeof p === 'object');
 }
-function guardarCupom(url) {
+// Põe o cupom na espera (chamar com a trava). Devolve false se já estava lá ou se a espera está cheia
+// (8 cupons, ou 2000 letras de link ao todo: o link de verdade tem de 130 a 200).
+function juntaPendente_(url, ch) {
+  const l = pendentes_();
+  if (l.some(p => p.url === url || (ch && p.chave === ch)) || l.length >= MAX_PENDENTES) return false;
+  if (l.reduce((t, p) => t + String(p.url || '').length, 0) + url.length > MAX_PEND_LETRAS) return false;
+  l.push({ url: url, chave: ch, em: hoje_() });
+  props_().setProperty('pendentes', JSON.stringify(l));
+  return true;
+}
+function guardarCupom_(url) {
   url = String(url || '').trim();
   const ruim = erroDoLink_(url);
   if (ruim) throw new Error(ruim);
-  const l = pendentes_(); const ch = chaveDaUrl_(url);
+  const ch = chaveDaUrl_(url);
   // Cupom de meses atrás não fica na espera (a SEFAZ não vai "liberar depois"): é ler de novo na hora.
   if (chaveVelha_(ch)) throw new Error('Esse cupom é de meses atrás: o app não guarda para depois. Tente ler de novo.');
-  if (!l.some(p => p.url === url || (ch && p.chave === ch))) l.push({ url: url, chave: ch, em: hoje_() });
-  PropertiesService.getScriptProperties().setProperty('pendentes', JSON.stringify(l)); bump_();
-  return estado();
+  comTravaCasa_(() => { if (juntaPendente_(url, ch)) bump_(); }, 15000);
 }
 function removerPendente_(url) {
   if (!url) return;
   const ch = chaveDaUrl_(url);
-  const l = pendentes_().filter(p => p.url !== url && !(ch && p.chave === ch));
-  PropertiesService.getScriptProperties().setProperty('pendentes', JSON.stringify(l));
-}
-function descartarPendente(url) { removerPendente_(url); bump_(); return estado(); }
-
-// Conferência rápida (pode rodar pelo editor).
-function conferir() {
-  const e = estado();
-  Logger.log(ss_().getSheets().map(s => s.getName() + ':' + s.getLastRow()).join(' | '));
-  Logger.log(aba_(ABA).getRange(1, 1, 1, CAB.length).getValues()[0].join(','));
-  Logger.log(e.itens.length + ' itens; ex.: ' + JSON.stringify(e.itens.slice(0, 3)));
+  const antes = pendentes_(); const l = antes.filter(p => p.url !== url && !(ch && p.chave === ch));
+  if (l.length !== antes.length) props_().setProperty('pendentes', JSON.stringify(l));
 }
 
 // =====================================================================
-// API JSON (app novo)
+// API JSON
 // =====================================================================
 // O app manda POST com um JSON em texto:
-//   { k:'<chave>', quem:'<nome>', acao:'sync'|'ping'|'historico'|'lerCupom'|'confirmarCupom'|'verificarPendentes',
-//     v:<versão que o app tem>, ops:[...] }
+//   { k:'<chave>', quem:'<nome>', acao:'sync'|'ping'|'historico'|'lerCupom'|'confirmarCupom'|'verificarPendentes'|
+//     'convidar'|'cancelarConvite'|'trocarChave', v:<versão que o app tem>, ops:[...] }
+// A chave diz a casa: '<id>.<segredo>' nas casas novas; só o segredo na casa do dono (os aparelhos antigos).
+// Sem chave só existem duas ações: 'criarCasa' {quem, nomeLista?, idem} e 'entrar' {quem, convite, idem, mesmo?}.
 // 'historico' devolve também 'tipos' ({idDaCompra: 'mes'|'rapida'}) e 'hv' (versão do histórico), que o app usa
 // para sugerir quantidades (app/js/sugestao.js). O estado do sync leva o mesmo 'hv'.
-// e recebe sempre JSON: { ok:true, v, ... } ou { ok:false, codigo:'chave'|'erro'|'pendente'|'velho', erro:'...' }.
+// A resposta é sempre JSON: { ok:true, v, c:'<id da casa>', ... } ou
+//   { ok:false, codigo:'chave'|'erro'|'pendente'|'velho'|'convite'|'nome'|'limite'|'fechado', erro:'...' }.
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
@@ -797,8 +978,12 @@ function json_(o) {
 function doPost(e) {
   let r;
   try {
-    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    r = api_(req && typeof req === 'object' ? req : {});
+    const txt = String((e && e.postData && e.postData.contents) || '{}');
+    if (txt.length > 200000) r = erro_('erro', 'Pedido grande demais.');
+    else {
+      const req = JSON.parse(txt);
+      r = api_(req && typeof req === 'object' && !Array.isArray(req) ? req : {});
+    }
   } catch (err) {
     r = { ok: false, codigo: 'erro', erro: msgErro_(err) };
   }
@@ -812,20 +997,20 @@ function msgErro_(err) {
   return m || 'Algo deu errado. Tente de novo.';
 }
 
-function nomeApi_(q) {
-  return String(q == null ? '' : q).replace(/\s+/g, ' ').trim().slice(0, 20).trim() || 'Alguém';
+// Nome de pessoa: aparado, 20 caracteres, sem "=", "+", "-" ou "@" na frente (vai para a planilha, na coluna "por").
+function nomeLimpo_(q) {
+  return String(q == null ? '' : q).replace(/\s+/g, ' ').trim().replace(/^[=+\-@\s]+/, '').slice(0, 20).trim();
 }
+function nomeApi_(q) { return nomeLimpo_(q) || 'Alguém'; }
 
 function verdade_(v) { return v === true || v === 'TRUE'; }
 
 // Texto livre (nome, observação): aparado, sem "=" ou "+" na frente (a planilha leria como fórmula). Igual em app/js/ops.js.
 function texto_(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+]+\s*/, '').slice(0, max).trim(); }
 
-// As colunas do app novo já existem na aba Itens?
-function temApi_() {
-  const v = PropertiesService.getScriptProperties().getProperty('esquemaApi');
-  return v === '1' || v === '2' || v === ESQ_API;
-}
+// Texto que vem do aparelho e vai para uma célula: texto_ e mais nada na frente que a planilha leia como fórmula
+// ("=", "+", "-", "@"; tab e quebra de linha já viram espaço). texto_ fica como está, porque é espelhado em app/js/ops.js.
+function celula_(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+\-@\s]+/, '').slice(0, max).trim(); }
 
 function garanteLinhas_(sh, ate) {
   const falta = ate - sh.getMaxRows();
@@ -843,47 +1028,84 @@ function anexaCompra_(linha) {
 }
 
 function api_(req) {
-  const props = PropertiesService.getScriptProperties().getProperties();
-  const chave = props.chaveApi || '';
-  if (!chave) return { ok: false, codigo: 'chave', erro: 'Rode gerarChave() no editor.' };
-  if (String(req.k || '') !== chave) return { ok: false, codigo: 'chave', erro: 'Código de conexão inválido. Peça um código novo.' };
-  QUEM_API = nomeApi_(req.quem);
   const acao = String(req.acao || '');
+  QUEM_API = nomeApi_(req.quem);
+  // As duas únicas ações públicas (sem chave).
+  if (acao === 'criarCasa') return apiCriarCasa_(req);
+  if (acao === 'entrar') return apiEntrar_(req);
 
-  if (acao === 'ping') return { ok: true, v: Number(props.versao || 0) };
-  if (acao === 'sync') return apiSync_(req, props);
+  // A chave diz a casa: '<id>.<segredo>' nas casas novas; só o segredo (sem ponto) na casa do dono.
+  const k = String(req.k == null ? '' : req.k);
+  const m = /^([a-z2-9]{6})\.([0-9a-f]{32})$/.exec(k);
+  CASA = m ? casa_(m[1]) : CASA0;
+  const segredo = m ? m[2] : k;
+  let cab = cab_();
+  if (!cab && CASA.id === '0') {
+    // Casa do dono ainda sem cabeçalho: confere a chave antiga e, se bater, migra (uma vez só).
+    const velha = String(loja_().getProperty('chaveApi') || '');
+    if (!velha) return erro_('chave', 'Rode gerarChave() no editor.');
+    if (velha === segredo) { comTravaCasa_(() => { cab_(); }, 15000); cab = cab_(); }
+  }
+  if (cab && !cab.k && CASA.id === '0') return erro_('chave', 'Rode gerarChave() no editor.');
+  if (!cab || !cab.k || !segredo || String(cab.k) !== segredo) {
+    return erro_('chave', 'Este celular não está mais nesta lista. Peça um convite novo.');
+  }
+  const r = apiCasa_(acao, req);
+  if (r && r.ok) r.c = CASA.id;   // de que casa é a resposta: o app confere antes de gravar qualquer coisa
+  return r;
+}
+
+function casaApi_() {
+  const c = cab_() || {};
+  return { id: CASA.id, nome: String(c.nome || (CASA.id === '0' ? 'Nossa lista' : 'Lista')) };
+}
+// A chave que o aparelho guarda.
+function chaveCompleta_() { const k = String(cab_().k); return CASA.id === '0' ? k : CASA.id + '.' + k; }
+
+function apiCasa_(acao, req) {
+  if (acao === 'ping') return { ok: true, v: versao_(), casa: casaApi_() };
+  if (acao === 'sync') return apiSync_(req);
+  if (acao === 'convidar') return apiConvidar_();
+  if (acao === 'cancelarConvite') { comTravaCasa_(() => { apagaConvite_(); }, 15000); return { ok: true }; }
+  if (acao === 'trocarChave') return apiTrocarChave_();
+  // sair {era?}: este aparelho está saindo da lista. O nome sai de "Pessoas" (se outro celular da mesma pessoa
+  // continuar, o nome volta sozinho na consulta seguinte dele). A chave continua valendo: sair não tira acesso.
+  if (acao === 'sair') {
+    const era = req.era == null ? '' : nomeLimpo_(req.era);
+    try {
+      comTravaCasa_(() => { const a = tiraPessoa_(QUEM_API); const b = era ? tiraPessoa_(era) : false; if (a || b) bump_(); }, 3000, true);
+    } catch (e) { return erro_('erro', MSG_OCUPADO); }
+    return { ok: true };
+  }
 
   if (acao === 'historico') {
     preparaApi_();
-    const h = historico();
-    return { ok: true, v: versao(), compras: h.compras, itens: h.itens, tipos: h.tipos, hv: h.hv };
+    const h = historico_();
+    return { ok: true, v: versao_(), compras: h.compras, itens: h.itens, tipos: h.tipos, hv: h.hv };
   }
   if (acao === 'lerCupom') {
     preparaApi_();
-    try { return { ok: true, v: versao(), nota: lerCupom(String(req.url || '')) }; }
+    try { return { ok: true, v: versao_(), nota: lerCupom_(String(req.url || '')) }; }
     catch (err) {
-      if (err && err.pendente) return { ok: false, codigo: 'pendente', erro: err.message, v: versao() };
+      if (err && err.pendente) return { ok: false, codigo: 'pendente', erro: err.message, v: versao_() };
       // 'velho': cupom de meses atrás que a SEFAZ não devolveu. O app não oferece guardar para depois.
-      if (err && err.velho) return { ok: false, codigo: 'velho', erro: err.message, v: versao() };
+      if (err && err.velho) return { ok: false, codigo: 'velho', erro: err.message, v: versao_() };
       throw err;
     }
   }
   if (acao === 'confirmarCupom') {
     preparaApi_();
-    const nota = req.nota || {};
-    confirmarCupom(nota, Array.isArray(req.decisoes) ? req.decisoes : [], req.opc || {});
-    // Cupom antigo (só histórico) não é "finalizou a compra": o outro celular vê "guardou um cupom antigo".
-    atividade_([{ q: QUEM_API, t: ULTIMO_CUPOM && ULTIMO_CUPOM.soHist ? 'importou' : 'finalizou', n: String(nota.mercado || '').slice(0, 40), em: Date.now() }]);
+    confirmarCupom_(req.nota, req.decisoes, req.opc);
     const est = estadoApi_();
     return { ok: true, v: est.v, estado: est };
   }
   if (acao === 'verificarPendentes') {
     preparaApi_();
-    verificarPendentes();
+    verificarPendentes_();
     const est = estadoApi_();
     return { ok: true, v: est.v, estado: est };
   }
-  return { ok: false, codigo: 'erro', erro: 'Atualize o app: ele pediu algo que o servidor não conhece.' };
+  return erro_('erro', 'Atualize o app: ele pediu algo que o servidor não conhece.');
 }
 
 // ---------- Estrutura (colunas novas) ----------
@@ -893,11 +1115,11 @@ function api_(req) {
 // '3' = colunas 'tipo' e 'hist' na aba Compras e 'orig' na aba CompraItens, todas no fim).
 const ESQ_API = '3';
 function preparaApi_() {
+  if (CASA.id !== '0') return;
   prepara_();
-  const p = PropertiesService.getScriptProperties();
+  const p = props_();
   if (p.getProperty('esquemaApi') === ESQ_API) return;
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try {
+  comTravaCasa_(() => {
     if (p.getProperty('esquemaApi') === ESQ_API) return;
     const sh = aba_(ABA);
     const falta = NCOL - sh.getMaxColumns();
@@ -907,8 +1129,8 @@ function preparaApi_() {
     // Os ids agora também nascem no celular: guardados como texto, para a planilha
     // não transformar "00123456" ou "12e45678" em número. O mesmo vale para o texto livre
     // (nome, quem pegou, observação, mercado, chave do cupom): "1/2" viraria data, "5,50" número, "=x" fórmula.
-    // Colunas novas no fim de Compras e CompraItens (o app antigo lê só as primeiras). As compras rápidas que só
-    // estavam anotadas na Property comprasRapidas ganham o tipo na coluna; as outras ficam sem tipo (o app decide).
+    // Colunas novas no fim de Compras e CompraItens. As compras rápidas que só estavam anotadas no campo 'rap'
+    // ganham o tipo na coluna; as outras ficam sem tipo (o app decide).
     const sc = aba_(ABA_COMPRAS); const sci = aba_(ABA_CI);
     if (sc && sci) {
       garanteColunas_(sc, CAB_COMPRAS.length); garanteColunas_(sci, CAB_CI.length);
@@ -924,7 +1146,7 @@ function preparaApi_() {
     p.setProperty('esquemaApi', ESQ_API);
     SpreadsheetApp.flush();
     bump_();
-  } finally { lock.releaseLock(); }
+  }, 20000);
 }
 
 // Colunas da aba Itens (base 0) que guardam texto: id, nome, quem pegou e observação.
@@ -959,65 +1181,139 @@ function lista_(txt) {
 }
 
 // A ordem das seções é a dos corredores do mercado, escolhida pelo casal.
-function secoesOrdem_(txt) {
+function secoesOrdem_(ordem) {
   const out = [];
-  lista_(txt).forEach(s => { if (SECOES.indexOf(s) >= 0 && out.indexOf(s) < 0) out.push(s); });
+  (Array.isArray(ordem) ? ordem : lista_(ordem)).forEach(s => { if (SECOES.indexOf(s) >= 0 && out.indexOf(s) < 0) out.push(s); });
   SECOES.forEach(s => { if (out.indexOf(s) < 0) out.push(s); });
   return out;
 }
 
 // linhas: a aba Itens já lida (opcional). pres: presença já calculada (opcional).
-// vFixo: a versão a que 'linhas' corresponde (lidas dentro da trava). Sem ele, a versão das Properties.
+// vFixo: a versão a que 'linhas' corresponde (lidas dentro da trava). Sem ele, a versão do cabeçalho.
 function estadoApi_(linhas, pres, vFixo) {
   preparaApi_();
-  const p = PropertiesService.getScriptProperties().getProperties();
+  const c = cab_(); const p = props_();
   const itens = (linhas || linhas_(ABA, NCOL)).filter(temId_).map(itemApi_);
   itens.sort((a, b) => a.ordem - b.ordem);
   const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(temId_);
   const u = ultimaCompra_(comp);
   return {
     // 'hv' = versão do histórico (ver bumpHist_). O app que recebe 'hv' sabe que este servidor entrega o tipo das compras.
-    hv: Number(p.histV || 0),
-    v: vFixo || Number(p.versao || 0), itens: itens, secoes: secoesOrdem_(p.secoesOrdem), unidades: UNIDADES, pistas: PISTAS,
-    aberta: p.lista ? p.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego)),
-    // 'rapida' = compra rápida (só o que foi posto nela; o resto fica com qtd 0). App antigo em cache ignora o campo.
-    modo: p.listaModo === 'rapida' ? 'rapida' : 'completa',
+    hv: Number(c.hv || 0),
+    v: vFixo || Number(c.v || 0), itens: itens, secoes: secoesOrdem_(c.sec), unidades: UNIDADES, pistas: PISTAS,
+    aberta: c.lista ? c.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego)),
+    // 'rapida' = compra rápida (só o que foi posto nela; o resto fica com qtd 0).
+    modo: c.modo === 'rapida' ? 'rapida' : 'completa',
     ultima: u ? { data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] || 'app' } : null,
-    mercados: mercados_(comp), pendentes: lista_(p.pendentes),
-    atividade: lista_(p.atividade), presenca: pres || presenca_('', p.pessoas),
+    mercados: mercados_(comp), pendentes: lista_(p.getProperty('pendentes')),
+    atividade: lista_(p.getProperty('atividade')), presenca: pres || presenca_(''),
+    // De que casa é este estado (o id não é segredo) e o nome da lista.
+    casa: casaApi_(),
+    // Quem já entrou nesta lista (os nomes aparecem em Ajustes › Pessoas).
+    pessoas: (c.pes || []).map(String),
   };
 }
 
 // ---------- Presença e atividade ----------
 
+function chavePres_(nome) { return ck_('pres:' + nome); }
+
 // Marca que 'quem' está com o app aberto e devolve quem apareceu nos últimos 10 minutos.
-// Só usa o cache (rápido): é chamado a cada poucos segundos.
-function presenca_(quem, pessoasTxt) {
-  const cache = CacheService.getScriptCache(); const agora = Date.now();
-  let nomes = lista_(pessoasTxt).map(String);
-  if (quem && nomes.indexOf(quem) < 0) {
-    nomes.push(quem); nomes = nomes.slice(-8);
-    PropertiesService.getScriptProperties().setProperty('pessoas', JSON.stringify(nomes));
-  }
+// Só usa o cache (rápido): é chamado a cada poucos segundos. Não grava Property nenhuma.
+function presenca_(quem) {
+  const agora = Date.now();
+  const nomes = ((cab_() || {}).pes || []).map(String);
   const r = {};
   try {
-    if (quem) cache.put('pres:' + quem, String(agora), 600);
+    const cache = cache_();
+    if (quem) cache.put(chavePres_(quem), String(agora), 600);
     const outros = nomes.filter(n => n !== quem);
     if (outros.length) {
-      const g = cache.getAll(outros.map(n => 'pres:' + n)) || {};
-      outros.forEach(n => { const t = Number(g['pres:' + n]); if (t && agora - t < 600000) r[n] = t; });
+      const g = cache.getAll(outros.map(chavePres_)) || {};
+      outros.forEach(n => { const t = Number(g[chavePres_(n)]); if (t && agora - t < 600000) r[n] = t; });
     }
   } catch (e) {}
   if (quem) r[quem] = agora;
   return r;
 }
 
+// As pessoas da casa e o dia em que cada nome foi visto por último ('pd', em dias desde 1970, na mesma ordem de 'pes').
+// O dia é anotado quando o nome entra e quando ele grava alguma coisa na lista (nunca numa consulta de rotina).
+// Cabeçalho antigo, sem 'pd': os dias valem 0 ("faz muito tempo").
+const DIAS_NOME_PARADO = 30;
+function diaN_() { return Math.floor(Date.now() / 86400000); }
+function pesDias_(c) {
+  const pes = ((c || {}).pes || []).map(String);
+  const pd = c && Array.isArray(c.pd) && c.pd.length === pes.length ? c.pd.map(x => Number(x) || 0) : pes.map(() => 0);
+  return { pes: pes, pd: pd };
+}
+function gravaPes_(pes, pd) { mudaCab_('pes', pes); mudaCab_('pd', pd); }
+// Cabe mais um nome? Há lugar, ou há nome parado há 30 dias ou mais para dar a vez. Só olha o cabeçalho.
+function temVaga_(c) {
+  const x = pesDias_(c); const lim = diaN_() - DIAS_NOME_PARADO;
+  return x.pes.length < MAX_PESSOAS || x.pd.some(d => d <= lim);
+}
+
+// Acrescenta o nome às pessoas da casa (chamar com a trava). Devolve true se entrou.
+// carimba = true (quem está gravando na lista): anota o dia de hoje no nome que já está lá.
+// Com a lista de pessoas cheia, o nome novo só entra no lugar de um nome parado há 30 dias ou mais (nome antigo de
+// quem trocou de nome, gente que já saiu), o mais parado primeiro. Nome parado que está com o app aberto agora não
+// sai: ganha o dia de hoje. Sem nome parado, o nome novo NÃO entra e ninguém sai: tirar o mais antigo faria os nomes
+// se expulsarem em rodízio, com uma gravação do cabeçalho a cada consulta (assim, cada nome dá a vez no máximo uma
+// vez a cada 30 dias). Quem fica de fora usa a lista do mesmo jeito; só não aparece em "Pessoas" nem na presença.
+function juntaPessoa_(quem, carimba) {
+  if (!quem) return false;
+  const x = pesDias_(cab_()); const pes = x.pes; const pd = x.pd; const hoje = diaN_();
+  const i = pes.indexOf(quem);
+  if (i >= 0) {
+    if (carimba && pd[i] !== hoje) { pd[i] = hoje; gravaPes_(pes, pd); }
+    return false;
+  }
+  if (pes.length < MAX_PESSOAS) { pes.push(quem); pd.push(hoje); gravaPes_(pes, pd); return true; }
+  const lim = hoje - DIAS_NOME_PARADO;
+  const parados = pes.map((n, j) => j).filter(j => pd[j] <= lim).sort((a, b) => pd[a] - pd[b] || a - b);
+  if (!parados.length) return false;
+  let aqui = {};
+  try { aqui = cache_().getAll(parados.map(j => chavePres_(pes[j]))) || {}; } catch (e) {}
+  const agora = Date.now(); let sai = -1;
+  parados.forEach(j => {
+    const t = Number(aqui[chavePres_(pes[j])]);
+    if (t && agora - t < 600000) pd[j] = hoje; else if (sai < 0) sai = j;
+  });
+  if (sai >= 0) { pes.splice(sai, 1); pd.splice(sai, 1); pes.push(quem); pd.push(hoje); }
+  gravaPes_(pes, pd);
+  return sai >= 0;
+}
+
+// Tira um nome das pessoas da casa (chamar com a trava). Devolve true se tirou.
+function tiraPessoa_(nome) {
+  const x = pesDias_(cab_()); const i = x.pes.indexOf(nome);
+  if (!nome || i < 0) return false;
+  x.pes.splice(i, 1); x.pd.splice(i, 1); gravaPes_(x.pes, x.pd);
+  try { cache_().remove(chavePres_(nome)); } catch (e) {}
+  return true;
+}
+
+// A pessoa trocou o próprio nome no app: o nome antigo dá lugar ao novo (chamar com a trava). Devolve true se mudou.
+function trocaPessoa_(era, quem) {
+  const x = pesDias_(cab_()); const i = x.pes.indexOf(era);
+  if (!era || !quem || era === quem || i < 0) return false;
+  if (x.pes.indexOf(quem) >= 0) return tiraPessoa_(era);
+  x.pes[i] = quem; x.pd[i] = diaN_(); gravaPes_(x.pes, x.pd);
+  try { cache_().remove(chavePres_(era)); } catch (e) {}
+  return true;
+}
+
 // novos: do mais antigo para o mais recente. Guardado do mais recente para o mais antigo, no máximo 30.
 function atividade_(novos) {
   if (!novos || !novos.length) return;
-  const p = PropertiesService.getScriptProperties();
+  const p = props_();
   const l = novos.slice().reverse().concat(lista_(p.getProperty('atividade'))).slice(0, 30);
-  p.setProperty('atividade', JSON.stringify(l));
+  // Teto em bytes: nomes com letras de 3 bytes não fazem a Property crescer além do orçamento da casa.
+  let txt = JSON.stringify(l);
+  while (l.length > 1 && bytes_(txt) > MAX_ATIV_BYTES) { l.pop(); txt = JSON.stringify(l); }
+  // A atividade é só um aviso para o outro celular: se não der para gravar, a alteração da lista vale do mesmo jeito.
+  try { p.setProperty('atividade', txt); } catch (e) {}
 }
 
 // ---------- Sincronia ----------
@@ -1027,14 +1323,29 @@ function curto_(id) {
   return (s.replace(/[^0-9a-f]/gi, '').slice(0, 8) || s.replace(/[^0-9a-z]/gi, '').slice(0, 8)).toLowerCase();
 }
 
-function apiSync_(req, props) {
+function apiSync_(req) {
   const quem = QUEM_API;
-  const pres = presenca_(quem, props.pessoas);
   const ops = (Array.isArray(req.ops) ? req.ops : []).filter(o => o && typeof o === 'object').slice(0, 200);
   const vCli = Number(req.v);
+  let cab = cab_();
+  // 'era' (opcional): o nome que este aparelho usava antes de a pessoa trocar o próprio nome. O nome antigo sai de
+  // "Pessoas" e o novo fica no lugar; a versão sobe para todos verem. Uma vez só: depois o app para de mandar.
+  const era = req.era == null ? '' : nomeLimpo_(req.era);
+  if (era && era !== quem && (cab.pes || []).indexOf(era) >= 0) {
+    try { comTravaCasa_(() => { if (trocaPessoa_(era, quem)) bump_(); }, 3000, true); } catch (e) {}
+    cab = cab_();
+  }
+  // Nome novo que só consulta: entra nas pessoas da casa uma vez, com a trava (sem insistir: se a trava estiver
+  // ocupada, fica para a consulta seguinte). Com as pessoas no limite e ninguém parado, a consulta nunca grava nem
+  // pega trava.
+  if (!ops.length && (cab.pes || []).indexOf(quem) < 0 && temVaga_(cab)) {
+    try { comTravaCasa_(() => { juntaPessoa_(quem); }, 3000, true); } catch (e) {}
+    cab = cab_();
+  }
+  const pres = presenca_(quem);
 
-  // Consulta de rotina: nada a enviar e nada novo. Não abre a planilha.
-  if (!ops.length && props.esquemaApi === ESQ_API && vCli === Number(props.versao || 0)) {
+  // Consulta de rotina: nada a enviar e nada novo. Não abre a planilha, não lê Property e não pega trava.
+  if (!ops.length && cab.esqApi === ESQ_API && vCli === Number(cab.v || 0)) {
     return { ok: true, v: vCli, presenca: pres };
   }
   if (!ops.length) {
@@ -1044,9 +1355,9 @@ function apiSync_(req, props) {
 
   preparaApi_();
   const feitos = []; const avisos = []; let aplicou = 0; let vNovo = 0; let t;
-  const lock = LockService.getScriptLock(); lock.waitLock(15000);
-  try {
-    const p = PropertiesService.getScriptProperties();
+  comTravaCasa_(() => {
+    const p = props_();
+    juntaPessoa_(quem, true);
     const vistos = String(p.getProperty('opsVistas') || '').split(',').filter(String);
     const mapa = {}; vistos.forEach(x => { mapa[x] = true; });
     t = tabela_();
@@ -1063,16 +1374,15 @@ function apiSync_(req, props) {
       // Efetiva a escrita ANTES de subir a versão e de soltar a trava: sem isso a próxima execução
       // (o outro celular) pode ler a aba antiga e regravar por cima.
       SpreadsheetApp.flush();
-      efetivaHist_();
-      p.setProperty('opsVistas', vistos.slice(-300).join(','));
+      p.setProperty('opsVistas', vistos.slice(-150).join(','));
       atividade_(x.ativ);
       vNovo = bump_();
     }
-  } finally { lock.releaseLock(); }
+  }, 15000);
 
   // Com ops aplicadas, o estado sai das linhas lidas dentro da trava e leva a versão DAQUELE momento.
   // Se o outro celular já gravou depois, este fica com a versão antiga e o próximo poll busca o resto.
-  const v = aplicou ? vNovo : versao();
+  const v = aplicou ? vNovo : versao_();
   const r = { ok: true, v: v, feitos: feitos, avisos: avisos, presenca: pres };
   if (aplicou || vCli !== v) {
     r.estado = estadoApi_(aplicou ? t.linhas : null, pres, aplicou ? vNovo : 0);
@@ -1130,15 +1440,17 @@ function retratoMem_(t, rap) {
   });
   return { modo: rap ? 'rapida' : 'completa', itens: itens };
 }
-// O retrato tirado pelo servidor na hora de cada 'fecharLista' fica 1 h no cache, com o id da op como chave.
-function guardaRetrato_(c, o) { try { CacheService.getScriptCache().put('retrato:' + c, JSON.stringify(o), 3600); } catch (e) {} }
+// O retrato tirado pelo servidor na hora de cada 'fecharLista' fica 1 h no cache da casa, com o id da op como chave.
+function chaveRetrato_(c) { return ck_('retrato:' + c); }
+function guardaRetrato_(c, o) { try { cache_().put(chaveRetrato_(c), JSON.stringify(o), 3600); } catch (e) {} }
 function pegaRetrato_(c) {
-  try { const v = CacheService.getScriptCache().get('retrato:' + c); const o = v ? JSON.parse(v) : null; return o && typeof o === 'object' ? o : null; } catch (e) { return null; }
+  try { const v = cache_().get(chaveRetrato_(c)); const o = v ? JSON.parse(v) : null; return o && typeof o === 'object' ? o : null; } catch (e) { return null; }
 }
+function soltaRetrato_(c) { try { cache_().remove(chaveRetrato_(c)); } catch (e) {} }
 
 // A lista está aberta? Mesma conta de estadoApi_, com as linhas já lidas.
 function abertaMem_(t) {
-  const v = PropertiesService.getScriptProperties().getProperty('lista');
+  const v = props_().getProperty('lista');
   if (v) return v !== 'fechada';
   return !linhas_(ABA_COMPRAS, 1).filter(temId_).length || t.linhas.some(r => temId_(r) && verdade_(r[I.pego]));
 }
@@ -1146,7 +1458,7 @@ function abertaMem_(t) {
 function idLimpo_(s) { return String(s == null ? '' : s).replace(/[^0-9a-zA-Z]/g, '').slice(0, 16); }
 
 function aplicaOp_(op, x) {
-  const t = x.t; const tipo = String(op.t || ''); const P = PropertiesService.getScriptProperties();
+  const t = x.t; const tipo = String(op.t || ''); const P = props_();
   const i = idx_(t, op.item); const r = i >= 0 ? t.linhas[i] : null;
   const exige = () => { if (!r) throw new Error('Esse item não existe mais.'); };
   const ativ = (acao, nome) => x.ativ.push({ q: x.quem, t: acao, n: String(nome || '').slice(0, 40), em: Date.now() });
@@ -1208,6 +1520,10 @@ function aplicaOp_(op, x) {
         if (d.obs != null) r[I.obs] = texto_(d.obs, 80);
         suja_(t, i);
       } else {
+        if (t.linhas.filter(temId_).length >= MAX_ITENS) {
+          x.avisos.push({ op: String(op.id || ''), item: '', msg: 'A lista chegou ao limite de itens.' });
+          return;
+        }
         let ord = 0; t.linhas.forEach(l => { ord = Math.max(ord, num_(l[I.ordem])); });
         const qtd = d.qtd == null || d.qtd === '' ? padrao : Math.max(0, num_(d.qtd));
         t.linhas.push([idLimpo_(op.item) || novoId_(), secao, nome, padrao, un, qtd, false, '', '', ord + 1,
@@ -1273,7 +1589,7 @@ function aplicaOp_(op, x) {
       if (de) {
         const g = pegaRetrato_(de);
         if (g && g.fechada) return;
-        if (g) { foto = g; try { CacheService.getScriptCache().remove('retrato:' + de); } catch (err) {} }
+        if (g) { foto = g; soltaRetrato_(de); }
       }
       const rap = foto.modo === 'rapida';
       reiniciaMem_(t);
@@ -1286,7 +1602,7 @@ function aplicaOp_(op, x) {
         const pego = d.pego === true && q > 0;
         const ms = Number(d.quando);
         l[I.qtd] = q; l[I.pego] = pego;
-        l[I.por] = pego ? String(d.por == null ? '' : d.por).replace(/\s+/g, ' ').trim().slice(0, 20).trim() : '';
+        l[I.por] = pego ? nomeLimpo_(d.por) : '';
         l[I.quando] = ms > 0 ? new Date(ms) : '';
         l[I.obs] = texto_(d.obs, 80);
         l[I.falta] = d.falta === true && !pego;
@@ -1299,70 +1615,373 @@ function aplicaOp_(op, x) {
     case 'finalizar': {
       const cid = idLimpo_(op.compra) || novoId_();
       if (linhas_(ABA_COMPRAS, 1).some(c => String(c[0]) === cid)) return;
-      const info = op.info || {};
+      const info = op.info && typeof op.info === 'object' ? op.info : {};
       const itens = t.linhas.filter(l => temId_(l) && verdade_(l[I.pego]) && !verdade_(l[I.falta]) && (l[I.qtd] === '' ? num_(l[I.padrao]) : num_(l[I.qtd])) > 0);
       if (!itens.length) {
         x.avisos.push({ op: String(op.id || ''), item: '', msg: 'Nenhum item foi marcado como pego.' });
         return;
       }
-      const data = /^\d{4}-\d{2}-\d{2}$/.test(info.data) ? info.data : hoje_();
+      const data = /^\d{4}-\d{2}-\d{2}$/.test(String(info.data)) ? String(info.data) : hoje_();
       const ci = itens.map(l => {
         const q = l[I.qtd] === '' ? num_(l[I.padrao]) : num_(l[I.qtd]); const unit = l[I.preco] === '' || l[I.preco] == null ? '' : num_(l[I.preco]);
         return [cid, data, l[I.id], l[I.nome], l[I.secao], q, l[I.un] || 'un', unit, unit === '' ? '' : Math.round(q * unit * 100) / 100, ''];
       });
       const soma = ci.reduce((s, l) => s + (l[8] === '' ? 0 : l[8]), 0);
       const total = info.total === '' || info.total == null ? soma : num_(info.total);
-      const mercado = String(info.mercado || '').trim().slice(0, 60);
+      const mercado = celula_(info.mercado, 60);
       anexaCI_(ci);
       anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes']);
       if (modoRapida_()) anotaCompraRapida_(cid);
+      podaHist_(cid);
       bumpHist_();
       reiniciaMem_(t); fecharLista_();
       ativ('finalizou', mercado);
       return;
     }
-    case 'excluirCompra': if (op.compra) excluirCompra_(String(op.compra)); return;
+    case 'excluirCompra': if (idLimpo_(op.compra)) excluirCompra_(idLimpo_(op.compra)); return;
     // tipoCompra {compra, tipo:'mes'|'rapida'}: corrige, no histórico, se a compra foi a do mês ou uma compra rápida.
     case 'tipoCompra': {
       const tp = op.tipo === 'mes' || op.tipo === 'rapida' ? op.tipo : ''; if (!tp || !op.compra) return;
-      const sc = aba_(ABA_COMPRAS); const l = linhaDe_(sc, String(op.compra)); if (!l) return;
+      const sc = aba_(ABA_COMPRAS); const l = linhaDe_(sc, idLimpo_(op.compra)); if (!l) return;
       garanteColunas_(sc, CAB_COMPRAS.length);
       sc.getRange(l, 10).setValue(tp); bumpHist_();
       return;
     }
     case 'guardarCupom': {
       const url = String(op.url || '').trim(); if (!url || erroDoLink_(url)) return;   // só link da SEFAZ-PE fica guardado
-      const l = pendentes_(); const ch = chaveDaUrl_(url);
+      const ch = chaveDaUrl_(url);
       if (chaveVelha_(ch)) return;                                                     // cupom de meses atrás não fica na espera
-      if (!l.some(p => p.url === url || (ch && p.chave === ch))) l.push({ url: url, chave: ch, em: hoje_() });
-      P.setProperty('pendentes', JSON.stringify(l));
+      juntaPendente_(url, ch);                                                         // no máximo 8 na espera
       return;
     }
     case 'descartarPendente': removerPendente_(String(op.url || '')); return;
     case 'secoes': {
-      const ordem = secoesOrdem_(JSON.stringify(Array.isArray(op.ordem) ? op.ordem : []));
+      const ordem = secoesOrdem_(Array.isArray(op.ordem) ? op.ordem : []);
       P.setProperty('secoesOrdem', JSON.stringify(ordem));
+      return;
+    }
+    // nomeLista {nome}: o nome da lista da casa (aparece em Ajustes e no convite).
+    case 'nomeLista': {
+      const nome = celula_(op.nome, 30);
+      if (nome) P.setProperty('nomeCasa', nome);
       return;
     }
   }
   throw new Error('Operação desconhecida.');
 }
 
-// ---------- Chave de conexão (rodar pelo editor) ----------
+// =====================================================================
+// Casas e convites
+// =====================================================================
 
-// Cria a chave (se ainda não existe) e mostra o código que o casal cola no app.
-function gerarChave() {
-  const p = PropertiesService.getScriptProperties();
-  let k = p.getProperty('chaveApi');
-  if (!k) { k = Utilities.getUuid().replace(/-/g, ''); p.setProperty('chaveApi', k); }
-  mostraConexao_(k);   // o código sai só no registro do editor; a função não devolve nada a quem chamou
+// O que uma casa nova traz para tocar em "O que está faltando em casa?": sem marca, tudo com costume 0.
+const INICIAL_NOVA = [
+  ['Mercearia', ['Arroz', 'Feijão', 'Macarrão', 'Açúcar', 'Sal', 'Café', 'Óleo', 'Farinha de trigo', 'Farinha de mandioca', 'Cuscuz']],
+  ['Molhos e enlatados', ['Molho de tomate', 'Sardinha']],
+  ['Laticínios e frios', ['Leite', 'Manteiga', 'Margarina', 'Queijo', 'Presunto', 'Iogurte', 'Ovos']],
+  ['Padaria e biscoitos', ['Pão francês', 'Pão de forma', 'Biscoito']],
+  ['Carnes, aves e peixes', ['Frango', 'Carne moída', 'Carne', 'Charque', 'Linguiça', 'Peixe']],
+  ['Verduras e legumes', ['Cebola', 'Tomate', 'Alho', 'Batata', 'Cenoura', 'Coentro']],
+  ['Frutas', ['Banana', 'Laranja', 'Maçã', 'Mamão', 'Limão']],
+  ['Higiene pessoal', ['Papel higiênico', 'Sabonete', 'Pasta de dente', 'Shampoo']],
+  ['Limpeza', ['Sabão em pó', 'Detergente', 'Água sanitária']],
+  ['Bebidas', ['Refrigerante', 'Água']],
+];
+
+const MSG_OCUPADO = 'O app está ocupado agora. Tente de novo.';
+const MSG_CONVITE = 'Esse convite não vale mais. Peça outro a quem convidou você.';
+const MSG_SEM_VAGA = 'No momento não há vaga para lista nova. Fale com quem mantém o app.';
+
+// ---------- Registro de casas (Property 'casas': [{id, em, ok, idem}]) ----------
+// Só é gravado com a trava pública.
+function casasReg_() { return lista_(loja_().getProperty('casas')).filter(c => c && typeof c === 'object' && RE_CASA.test(String(c.id))); }
+function gravaCasas_(l) { loja_().setProperty('casas', JSON.stringify(l)); }
+
+// Este pedido de criação (mesmo 'idem') já foi atendido, ou está sendo? Devolve a resposta, ou null.
+function achaCriada_(reg, idem, agora) {
+  const c = reg.filter(x => x.idem === idem)[0];
+  if (!c) return null;
+  let o = null;
+  try { o = JSON.parse(loja_().getProperty(c.id + ':cab') || 'null'); } catch (e) {}
+  if (o && o.k) return { ok: true, k: c.id + '.' + o.k, casa: { id: c.id, nome: String(o.nome || 'Lista') }, v: Number(o.v || 1) };
+  if (!c.ok && agora - Number(c.em) < RESERVA_MS) return erro_('pendente', 'Ainda estou criando a sua lista. Aguarde um instante.');
+  return null;
 }
 
-// Gera outra chave. Os celulares precisam colar o código novo.
+// Contam as casas prontas e as reservas com menos de 10 minutos.
+function limiteCasas_(reg, agora, peloEditor) {
+  const vivas = reg.filter(c => c.ok || agora - Number(c.em) < RESERVA_MS);
+  if (vivas.length >= MAX_CASAS) return erro_('limite', MSG_SEM_VAGA);
+  if (!peloEditor && vivas.filter(c => agora - Number(c.em) < 86400000).length >= MAX_CASAS_DIA) {
+    return erro_('limite', 'Muitas listas foram criadas hoje. Tente de novo amanhã.');
+  }
+  return null;
+}
+
+// criarCasa (pública): {quem, nomeLista?, idem} → {ok, k:'<id>.<segredo>', casa:{id,nome}, v}. O estado vem pelo primeiro sync.
+// 'idem' é obrigatório e fica na reserva: toque duplo, reenvio ou app reaberto recebem a mesma casa, nunca uma segunda.
+function apiCriarCasa_(req) {
+  const idem = String(req.idem == null ? '' : req.idem);
+  if (!RE_IDEM.test(idem)) return erro_('erro', 'Atualize o app e tente de novo.');
+  const quem = nomeLimpo_(req.quem);
+  if (!quem) return erro_('erro', 'Escreva seu nome primeiro.');
+  return criaCasa_(idem, quem, celula_(req.nomeLista, 30) || celula_('Lista de ' + quem, 30), false);
+}
+
+// Valida tudo fora de trava; só a reserva no registro usa a trava pública. Nunca pega a trava de casa.
+function criaCasa_(idem, quem, nome, peloEditor) {
+  const st = loja_(); const agora = Date.now();
+  if (!peloEditor && st.getProperty('criacao') === 'fechada') {
+    return erro_('fechado', 'Por enquanto não dá para criar lista nova por aqui. Peça um convite a quem já usa.');
+  }
+  const reg0 = casasReg_();
+  let ja = achaCriada_(reg0, idem, agora) || limiteCasas_(reg0, agora, peloEditor);
+  if (ja) return ja;
+  // O único ponto que lê a loja inteira, e só depois de os limites passarem.
+  if (bytes_(JSON.stringify(st.getProperties())) > MAX_LOJA) return erro_('limite', MSG_SEM_VAGA);
+
+  let id = ''; const mortas = [];
+  const t = comTravaPub_(3000, () => {
+    let reg = casasReg_();
+    ja = achaCriada_(reg, idem, agora) || limiteCasas_(reg, agora, peloEditor);
+    if (ja) return ja;
+    // Sai do registro a reserva morta (criação que caiu no meio). Reserva cuja casa já tem cabeçalho nunca é apagada:
+    // só é corrigida para pronta.
+    reg = reg.filter(c => {
+      if (c.ok && c.idem !== idem) return true;
+      if (st.getProperty(c.id + ':cab') != null) { c.ok = 1; return true; }
+      if (c.idem !== idem && agora - Number(c.em) < RESERVA_MS) return true;
+      mortas.push(String(c.id)); return false;
+    });
+    do { id = sorteia_(LETRAS_CASA, 6); } while (reg.some(c => c.id === id) || st.getProperty(id + ':cab') != null);
+    reg.push({ id: id, em: agora, ok: 0, idem: idem });
+    gravaCasas_(reg);
+    return null;
+  });
+  if (!t.ok) return erro_('erro', MSG_OCUPADO);
+  if (t.r) return t.r;
+
+  const antes = CASA;
+  try {
+    mortas.forEach(apagaCasa_);
+    CASA = casa_(id);
+    montaCasa_();
+    const cab = { k: segredo_(), v: 1, hv: 0, esq: '3', esqApi: ESQ_API, lista: 'aberta', modo: 'rapida', pes: quem ? [quem] : [], pd: quem ? [diaN_()] : [], nome: nome, visto: hoje_(), em: agora };
+    // A única escrita de cabeçalho fora da trava de casa: ninguém tem a chave ainda.
+    st.setProperty(id + ':cab', JSON.stringify(cab));
+    delete CABS[id];
+    try { cache_().remove('H:' + id); } catch (e) {}
+    // Se a trava pública estiver ocupada, a reserva fica como está e é corrigida depois (o cabeçalho existe).
+    comTravaPub_(3000, () => {
+      const reg = casasReg_(); const c = reg.filter(x => x.id === id)[0];
+      if (c) { c.ok = 1; gravaCasas_(reg); }
+    });
+    return { ok: true, k: id + '.' + cab.k, casa: { id: id, nome: nome }, v: 1 };
+  } catch (err) {
+    try {
+      apagaCasa_(id);
+      comTravaPub_(3000, () => { gravaCasas_(casasReg_().filter(c => c.id !== id)); });
+    } catch (e2) {}
+    CASA = antes;
+    return erro_('erro', 'Não consegui criar a lista agora. Tente de novo.');
+  }
+}
+
+// As quatro abas da casa, já no formato final e cortadas (a planilha tem teto de células): Itens com 100 linhas,
+// as outras com 50. Elas crescem sozinhas (garanteLinhas_) quando a casa precisa.
+function montaCasa_() {
+  const faz = (nome, cab, linhas, textos) => {
+    const s = criaAba_(nome, cab);
+    const sobraC = s.getMaxColumns() - cab.length; if (sobraC > 0) s.deleteColumns(cab.length + 1, sobraC);
+    const sobraL = s.getMaxRows() - linhas; if (sobraL > 0) s.deleteRows(linhas + 1, sobraL);
+    // Texto livre em formato texto: "=x" não vira fórmula, "1/2" não vira data.
+    textos.forEach(c => s.getRange(1, c, s.getMaxRows(), 1).setNumberFormat('@'));
+    return s;
+  };
+  const sh = faz(ABA, CAB_API, 100, COLS_TEXTO.map(c => c + 1));
+  faz(ABA_COMPRAS, CAB_COMPRAS, 50, [1, 3, 6, 8]);
+  faz(ABA_CI, CAB_CI, 50, [1, 3, 4, 5, 10]);
+  faz(ABA_APELIDOS, CAB_APELIDOS, 50, [1, 2]);
+  const linhas = []; let n = 0;
+  INICIAL_NOVA.forEach(par => par[1].forEach(nome => { linhas.push([novoId_(), par[0], nome, 0, 'un', 0, false, '', '', ++n, '', '', false]); }));
+  sh.getRange(2, 1, linhas.length, NCOL).setValues(linhas);
+  SpreadsheetApp.flush();
+}
+
+// Apaga uma casa: primeiro o cabeçalho (a chave morre na hora), depois abas, Properties e o código do convite.
+// Não mexe no registro 'casas' (quem chama cuida). Nunca apaga a casa do dono.
+function apagaCasa_(id) {
+  id = String(id);
+  if (!RE_CASA.test(id)) return;
+  const antes = CASA; CASA = casa_(id);
+  try {
+    const st = loja_(); const cv = convite_();
+    st.deleteProperty(CASA.pre + 'cab');
+    delete CABS[id];
+    try { cache_().removeAll(['H:' + id, 'nc:' + id]); } catch (e) {}
+    [ABA, ABA_COMPRAS, ABA_CI, ABA_APELIDOS].forEach(n => { const s = aba_(n); if (s) ss_().deleteSheet(s); });
+    ['atividade', 'opsVistas', 'pendentes', 'convite'].forEach(n => { st.deleteProperty(CASA.pre + n); });
+    if (cv && cv.c) st.deleteProperty('cod:' + cv.c);
+  } finally { CASA = antes; }
+}
+
+// ---------- Convite ----------
+// Um por casa (Property 'convite': {t: token, c: código curto, ate, ap: [aparelhos que já entraram], por}).
+// 'cod:<CÓDIGO>' (global) → id da casa. O convite não é a chave: vence e aceita no máximo 10 aparelhos.
+function convite_() {
+  try {
+    const o = JSON.parse(props_().getProperty('convite') || 'null');
+    return o && typeof o === 'object' && Array.isArray(o.ap) && o.t && o.c ? o : null;
+  } catch (e) { return null; }
+}
+function apagaConvite_() {
+  const cv = convite_();
+  if (cv) loja_().deleteProperty('cod:' + cv.c);
+  props_().deleteProperty('convite');
+}
+// Convite novo no lugar do que houver (chamar com a trava de casa).
+function novoConvite_(por) {
+  apagaConvite_();
+  const st = loja_(); let c;
+  do { c = sorteia_(LETRAS_COD, 6); } while (st.getProperty('cod:' + c) != null);
+  const cv = { t: segredo_(), c: c, ate: Date.now() + VALE_MS, ap: [], por: String(por || '') };
+  st.setProperty('cod:' + c, CASA.id);
+  props_().setProperty('convite', JSON.stringify(cv));
+  try { cache_().remove('nc:' + CASA.id); } catch (e) {}
+  return cv;
+}
+
+// convidar (com chave) → {ok, convite:'<id>-<token>', codigo:'K7QP3M', ate:<ms>, casa}.
+// Convite vivo é renovado (mesmo token, mesmo código, mais 7 dias): abrir "Convidar" nunca mata o link já enviado.
+// Renovar não devolve vagas: o mesmo link aceita 10 aparelhos ao todo. Convite que já encheu não vale mais para
+// ninguém; aí (e só aí) "Convidar" entrega um convite novo, com outro link e outro código.
+function apiConvidar_() {
+  let cv = null;
+  comTravaCasa_(() => {
+    cv = convite_();
+    if (cv && Number(cv.ate) > Date.now() && cv.ap.length < MAX_APARELHOS) {
+      cv.ate = Date.now() + VALE_MS;
+      props_().setProperty('convite', JSON.stringify(cv));
+    } else cv = novoConvite_(QUEM_API);
+  }, 15000);
+  return { ok: true, convite: CASA.id + '-' + cv.t, codigo: cv.c, ate: cv.ate, casa: casaApi_() };
+}
+
+// entrar (pública): {quem, convite, idem, mesmo?} → {ok, k, casa:{id,nome}, de}.
+// 'convite' é o token do link ('<id>-<32 hex>') ou o código curto de 6 caracteres. 'idem' identifica o aparelho:
+// repetir o pedido devolve a mesma chave sem gastar outro lugar. Toda falha do convite tem a mesma resposta.
+function apiEntrar_(req) {
+  const idem = String(req.idem == null ? '' : req.idem);
+  if (!RE_IDEM.test(idem)) return erro_('erro', 'Atualize o app e tente de novo.');
+  const quem = nomeLimpo_(req.quem);
+  if (!quem) return erro_('erro', 'Escreva seu nome primeiro.');
+  const naoVale = () => erro_('convite', MSG_CONVITE);
+  const bruto = String(req.convite == null ? '' : req.convite).trim().slice(0, 100);
+  let id = ''; let token = ''; let cod = '';
+  const mt = RE_TOKEN.exec(bruto);
+  if (mt) { id = mt[1]; token = mt[2]; }       // 128 bits: não precisa de contador
+  else {
+    cod = bruto.toUpperCase().replace(/[\s-]+/g, '');
+    if (!RE_COD.test(cod)) return naoVale();   // malformado: não conta e não lê nada
+    // Conta a TENTATIVA (não o erro) antes de consultar, com a trava pública: pedidos em paralelo não furam o teto.
+    // Janela deslizante (hora atual + hora anterior), para não dobrar na virada da hora.
+    const h = Math.floor(Date.now() / 3600000);
+    const t = comTravaPub_(2000, () => {
+      const cache = cache_(); const g = cache.getAll(['tent:' + h, 'tent:' + (h - 1)]) || {};
+      const n = Number(g['tent:' + h] || 0);
+      if (n + Number(g['tent:' + (h - 1)] || 0) >= MAX_TENT) return false;
+      cache.put('tent:' + h, String(n + 1), 7500);
+      return true;
+    });
+    if (!t.ok) return erro_('erro', MSG_OCUPADO);
+    if (!t.r) return erro_('limite', 'Muitas tentativas de código agora. Copie a mensagem do convite inteira e cole aqui, ou tente daqui a uma hora.');
+    id = String(loja_().getProperty('cod:' + cod) || '');
+    if (id !== '0' && !RE_CASA.test(id)) return naoVale();
+  }
+  CASA = casa_(id);
+  const confere = cv => !!cv && (token ? cv.t === token : cv.c === cod) && Number(cv.ate) > Date.now();
+  const knc = 'nc:' + id; let semConvite = false;
+  try { semConvite = cache_().get(knc) === '1'; } catch (e) {}
+  if (semConvite) return naoVale();
+  let cv = convite_();
+  if (!cv) { try { cache_().put(knc, '1', 60); } catch (e) {} return naoVale(); }
+  const cab = cab_();
+  if (!confere(cv) || !cab || !cab.k) return naoVale();
+  const pronto = () => ({ ok: true, k: chaveCompleta_(), casa: casaApi_(), de: String(cv.por || '') });
+  if (cv.ap.indexOf(idem) >= 0) return pronto();                       // este aparelho já entrou: nada a gravar
+  if (cv.ap.length >= MAX_APARELHOS) return naoVale();
+  if ((cab.pes || []).indexOf(quem) >= 0 && req.mesmo !== true) return erro_('nome', 'Já tem alguém com esse nome nesta lista.');
+  // Só agora a trava de casa, numa seção só.
+  let r = null;
+  try {
+    comTravaCasa_(() => {
+      cv = convite_();
+      if (!confere(cv) || !cab_() || !cab_().k) { r = naoVale(); return; }
+      if (cv.ap.indexOf(idem) >= 0) return;
+      if (cv.ap.length >= MAX_APARELHOS) { r = naoVale(); return; }
+      cv.ap.push(idem);
+      props_().setProperty('convite', JSON.stringify(cv));
+      juntaPessoa_(quem);
+      atividade_([{ q: quem, t: 'entrou', n: '', em: Date.now() }]);
+      bump_();
+    }, 5000, true);
+  } catch (e) { return erro_('erro', MSG_OCUPADO); }
+  return r || pronto();
+}
+
+// trocarChave (com chave) → {ok, k}. "Tirar o acesso dos outros celulares": segredo novo, convite apagado.
+// No máximo 3 por dia por casa. A criação da casa deixa de responder ao 'idem' antigo (senão devolveria a chave nova).
+function apiTrocarChave_() {
+  let r = null;
+  comTravaCasa_(() => {
+    const c = cab_(); const hoje = hoje_();
+    const n = c.trocas && c.trocas.d === hoje ? Number(c.trocas.n) || 0 : 0;
+    if (n >= 3) { r = erro_('limite', 'A chave já foi trocada 3 vezes hoje. Tente amanhã.'); return; }
+    if (!esqueceIdem_()) { r = erro_('erro', MSG_OCUPADO); return; }
+    mudaCab_('trocas', { d: hoje, n: n + 1 });
+    mudaCab_('k', segredo_());
+    // Os outros celulares saíram: em "Pessoas" fica só quem pediu. Os outros voltam à lista ao entrar de novo.
+    gravaPes_([QUEM_API], [diaN_()]);
+    apagaConvite_();
+    bump_();
+  }, 15000);
+  return r || { ok: true, k: chaveCompleta_() };
+}
+function esqueceIdem_() {
+  if (CASA.id === '0') return true;
+  const id = CASA.id;
+  return comTravaPub_(2000, () => {
+    const reg = casasReg_(); const c = reg.filter(x => x.id === id)[0];
+    if (c && c.idem) { delete c.idem; gravaCasas_(reg); }
+  }).ok;
+}
+
+// =====================================================================
+// Funções de editor (o dono roda pelo editor do Apps Script)
+// =====================================================================
+// Nenhuma recebe argumento nem devolve valor: só escrevem no registro. O alvo vem de ALVO_ID e ALVO_NOME, no começo
+// do arquivo.
+
+// Cria a chave da casa do dono (se ainda não existe) e mostra o código que se cola no app.
+function gerarChave() {
+  CASA = CASA0; let k = '';
+  comTravaCasa_(() => { if (!cab_().k) mudaCab_('k', segredo_()); k = String(cab_().k); }, 20000);
+  mostraConexao_(k);   // o código sai só no registro do editor
+}
+
+// Gera outra chave para a casa ALVO_ID (vazio: a do dono). Todos os celulares dela saem e precisam entrar de novo.
 function trocarChave() {
-  const k = Utilities.getUuid().replace(/-/g, '');
-  PropertiesService.getScriptProperties().setProperty('chaveApi', k);
-  mostraConexao_(k);
+  const id = alvo_(true); if (!id) return;
+  CASA = casa_(id); let k = '';
+  comTravaCasa_(() => {
+    if (!cab_()) return;
+    esqueceIdem_();
+    mudaCab_('k', segredo_()); gravaPes_([], []); apagaConvite_(); bump_();
+    k = String(cab_().k);
+  }, 20000);
+  if (!k) { Logger.log('Não achei a casa ' + id + '.'); return; }
+  if (id === '0') mostraConexao_(k);
+  else Logger.log('Chave da casa ' + id + ' trocada. Para alguém voltar a ela, rode conviteDeSocorro().');
 }
 
 function mostraConexao_(k) {
@@ -1374,5 +1993,123 @@ function mostraConexao_(k) {
   if (/\/dev$/.test(u)) Logger.log('Atenção: essa URL termina em /dev (teste). Use a da implantação, que termina em /exec.');
   Logger.log('Código de conexão (cole no app, ou abra o app com #c=<código> no fim do link):');
   Logger.log(codigo);
-  if (u) Logger.log('App antigo (se ainda usar): ' + u + '?k=' + k);
+}
+
+// O id em ALVO_ID. comDono: vazio (ou "0") vale a casa do dono.
+function alvo_(comDono) {
+  const id = String(ALVO_ID || '').trim().toLowerCase();
+  if (comDono && (id === '' || id === '0')) return '0';
+  if (RE_CASA.test(id)) return id;
+  Logger.log('Escreva o id da casa em ALVO_ID, no começo do arquivo (6 letras e números, como aparece em listarCasas), salve e rode de novo.');
+  return '';
+}
+
+function cabDe_(id) {
+  try { return JSON.parse(loja_().getProperty((id === '0' ? '' : id + ':') + 'cab') || 'null'); } catch (e) { return null; }
+}
+
+// Conferência rápida da casa do dono.
+function conferir() {
+  CASA = CASA0;
+  Logger.log(ss_().getSheets().map(s => s.getName() + ':' + s.getLastRow()).join(' | '));
+  const sh = aba_(ABA);
+  if (!sh) { Logger.log('A aba Itens ainda não existe: ela nasce no primeiro uso do app.'); return; }
+  Logger.log(sh.getRange(1, 1, 1, CAB.length).getValues()[0].join(','));
+  const itens = linhas_(ABA, CAB.length).filter(temId_);
+  Logger.log(itens.length + ' itens; ex.: ' + itens.slice(0, 3).map(r => r[2]).join(', '));
+}
+
+// Todas as casas: id, nome, pessoas, criada, última escrita e versão.
+function listarCasas() {
+  const linha = (id, c, extra) => id + ' | ' + (c ? [c.nome || (id === '0' ? '(casa do dono)' : ''), (c.pes || []).join(', '), c.em ? dataTxt_(new Date(Number(c.em))) : '-', c.visto || '-', 'v' + (c.v || 0)].join(' | ') : '(sem cabeçalho)') + (extra || '');
+  Logger.log('id | nome | pessoas | criada | última escrita | versão');
+  Logger.log(linha('0', cabDe_('0')));
+  const reg = casasReg_();
+  reg.forEach(r => { Logger.log(linha(String(r.id), cabDe_(String(r.id)), r.ok ? '' : ' | (criação não terminou)')); });
+  Logger.log(reg.length + ' de ' + MAX_CASAS + ' vagas usadas. Criação pelo app: ' + (loja_().getProperty('criacao') === 'fechada' ? 'fechada' : 'aberta') + '.');
+}
+
+// Casas sem escrita há 60 dias, ou com uma pessoa só e nenhuma compra.
+function casasParadas() {
+  let n = 0;
+  casasReg_().forEach(r => {
+    const id = String(r.id); const c = cabDe_(id); if (!c) return;
+    const dias = c.visto ? diasEntre_(c.visto, hoje_()) : 9999;
+    CASA = casa_(id);
+    const semCompra = linhas_(ABA_COMPRAS, 1).filter(temId_).length === 0;
+    if (dias >= 60 || ((c.pes || []).length <= 1 && semCompra)) {
+      n++; Logger.log(id + ' | ' + (c.nome || '') + ' | ' + (c.pes || []).join(', ') + ' | última escrita: ' + (c.visto || '-') + (semCompra ? ' | nenhuma compra' : ''));
+    }
+  });
+  CASA = CASA0;
+  Logger.log(n ? n + ' casa(s) parada(s). Para apagar uma: escreva o id em ALVO_ID e rode apagarCasa().' : 'Nenhuma casa parada.');
+}
+
+// Apaga a casa ALVO_ID inteira (abas, Properties, convite e a vaga no registro). Não tem volta.
+function apagarCasa() {
+  const id = alvo_(false); if (!id) return;
+  const c = cabDe_(id);
+  apagaCasa_(id);
+  const t = comTravaPub_(5000, () => { gravaCasas_(casasReg_().filter(x => x.id !== id)); });
+  Logger.log((c ? 'Casa ' + id + ' (' + (c.nome || '') + ') apagada.' : 'Não havia cabeçalho da casa ' + id + '; limpei o que restava dela.') + (t.ok ? '' : ' O registro estava ocupado: rode reconstruirCasas().'));
+}
+
+function mostraConvite_(cv) {
+  Logger.log('Código do convite: ' + cv.c.slice(0, 3) + ' ' + cv.c.slice(3) + ' (a pessoa abre o app, toca em "Tenho um convite" e digita).');
+  Logger.log('Ou acrescente isto ao endereço do app: #j=' + CASA.id + '-' + cv.t + '&c=' + cv.c);
+  Logger.log('Vale até ' + Utilities.formatDate(new Date(cv.ate), 'America/Recife', 'dd/MM/yyyy HH:mm') + ', para ' + MAX_APARELHOS + ' aparelhos.');
+}
+
+// Para a casa em que todos perderam o acesso: cria um convite novo na casa ALVO_ID (vazio: a do dono).
+function conviteDeSocorro() {
+  const id = alvo_(true); if (!id) return;
+  CASA = casa_(id); let cv = null;
+  comTravaCasa_(() => { if (cab_() && cab_().k) cv = novoConvite_(''); }, 20000);
+  if (!cv) { Logger.log('Não achei a casa ' + id + '.'); return; }
+  Logger.log('Convite novo da casa ' + id + ' (' + casaApi_().nome + '). O convite anterior deixou de valer.');
+  mostraConvite_(cv);
+}
+
+// Cria uma casa com o nome ALVO_NOME, mesmo com a criação pelo app fechada, e mostra o convite dela.
+function criarCasaPeloEditor() {
+  const nome = celula_(ALVO_NOME, 30);
+  if (!nome) { Logger.log('Escreva o nome da lista em ALVO_NOME, no começo do arquivo, salve e rode de novo.'); return; }
+  const r = criaCasa_(sorteia_(LETRAS_CASA, 20), '', nome, true);
+  if (!r.ok) { Logger.log('Não criei: ' + r.erro); return; }
+  CASA = casa_(r.casa.id); let cv = null;
+  comTravaCasa_(() => { cv = novoConvite_(''); }, 20000);
+  Logger.log('Casa criada: ' + r.casa.id + ' (' + nome + ').');
+  mostraConvite_(cv);
+}
+
+// Liga e desliga a criação de casa pelo app (a ação pública 'criarCasa'). Fechada, só criarCasaPeloEditor() cria.
+function fecharCriacao() { loja_().setProperty('criacao', 'fechada'); Logger.log('Criação de lista pelo app: fechada.'); }
+function abrirCriacao() { loja_().deleteProperty('criacao'); Logger.log('Criação de lista pelo app: aberta.'); }
+
+// Refaz o registro 'casas' a partir dos cabeçalhos que existem.
+function reconstruirCasas() {
+  const st = loja_(); const velho = {};
+  casasReg_().forEach(c => { velho[c.id] = c; });
+  const reg = [];
+  st.getKeys().forEach(k => {
+    const m = /^([a-z2-9]{6}):cab$/.exec(k); if (!m) return;
+    const c = cabDe_(m[1]) || {}; const a = velho[m[1]] || {};
+    const novo = { id: m[1], em: Number(a.em || c.em || Date.now()), ok: 1 };
+    if (a.idem) novo.idem = a.idem;
+    reg.push(novo);
+  });
+  const t = comTravaPub_(5000, () => { gravaCasas_(reg); });
+  Logger.log(t.ok ? 'Registro refeito: ' + reg.length + ' casa(s).' : 'O registro estava ocupado. Rode de novo.');
+}
+
+// Só para voltar ao Codigo.gs de antes das casas: copia o cabeçalho da casa do dono para as Properties antigas.
+function desfazerCab() {
+  const c = cabDe_('0');
+  if (!c) { Logger.log('A casa do dono ainda não tem cabeçalho: não há o que desfazer.'); return; }
+  const st = loja_();
+  const poe = (n, v) => { if (v == null || v === '') st.deleteProperty(n); else st.setProperty(n, String(v)); };
+  poe('chaveApi', c.k); poe('versao', c.v || 0); poe('histV', c.hv || 0); poe('esquema', c.esq); poe('esquemaApi', c.esqApi);
+  poe('lista', c.lista); poe('listaModo', c.modo); poe('comprasRapidas', c.rap);
+  poe('secoesOrdem', c.sec ? JSON.stringify(c.sec) : ''); poe('pessoas', JSON.stringify(c.pes || []));
+  Logger.log('Properties antigas atualizadas com o cabeçalho da casa do dono (versão ' + (c.v || 0) + ').');
 }

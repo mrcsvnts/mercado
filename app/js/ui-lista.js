@@ -2,8 +2,8 @@
 // progresso, finalizar, lista fechada, atividade e envio por texto.
 
 import { $, esc, brl, n2, qtxt, parseN, hojeISO, dataLonga, ic, normal, toast, pedir, abrirFolha, fecharFolha, vibrar, uid8,
-  haQuanto, adivinha, passo, pref, salvarPref, compartilhar, CHECK, SEC_IC } from './util.js';
-import { S, enviar, aoMudar, eu, status, pendentes, agoraServidor, mensagemErro } from './store.js';
+  haQuanto, adivinha, passo, pref, salvarPref, compartilhar, aLista, CHECK, SEC_IC } from './util.js';
+import { S, enviar, aoMudar, eu, status, pendentes, agoraServidor, mensagemErro, semAcesso, nomeLista } from './store.js';
 import { retratoDaCompra } from './ops.js';
 import { abrirItem } from './ui-item.js';
 import { abrirCupom } from './ui-cupom.js';
@@ -33,6 +33,8 @@ const acha = id => E().itens.find(i => i.id === id);
 const rapida = () => E().aberta !== false && E().modo === 'rapida';
 // O servidor já conhece a compra rápida e o "restaurar"? (Codigo.gs publicado depois do app: até lá, tudo como antes.)
 const servidorNovo = () => S.base.sabeModo === true;
+// Lista que ainda não tem nenhum item "de costume" (toda casa nova começa assim): não existe "compra do mês" para abrir.
+const semCostume = est => servidorNovo() && !est.itens.some(i => i.padrao > 0);
 
 /* ---------- sugestões da compra rápida ---------- */
 // Os itens mais prováveis: os que mais aparecem no histórico guardado neste aparelho; no empate (ou sem histórico),
@@ -153,7 +155,7 @@ export function renderLista() {
   const c = contas(its);
   const list = $('list');
   // Sempre no fim da lista: o caminho para voltar à tela inicial sem salvar nada.
-  const fim = '<div class="fim">' + (rap ? '<button type="button" class="linkbtn" data-fim="mes">Trazer a lista do mês</button>' : '')
+  const fim = '<div class="fim">' + (rap && !semCostume(est) ? '<button type="button" class="linkbtn" data-fim="mes">Trazer a lista do mês</button>' : '')
     + (!rap && sugestoesParaVer(est) ? '<button type="button" class="linkbtn" data-fim="sug">Ver sugestões de quantidade</button>' : '')
     + '<button type="button" class="linkbtn" data-fim="fechar">Fechar lista sem salvar</button></div>';
   if (!S.carregado) {
@@ -220,7 +222,10 @@ function renderPend(est) {
   const p = est.pendentes || [], pr = p.find(x => x.pronto), p0 = pr || p[0];
   const dm = s => esc(String(s || '').split('-').reverse().slice(0, 2).join('/'));
   let h = '';
-  if (status() === 'erro' && mensagemErro()) {
+  if (semAcesso()) {
+    // A chave foi recusada: alguém tirou o acesso dos outros celulares. A fila guardada continua no aparelho.
+    h += `<div class="banner red">${ico('erro')}<span class="t">Este celular perdeu o acesso à ${esc(aLista(nomeLista()))}.<small>Peça um convite novo a alguém da lista.</small></span><button type="button" class="pill" id="pConvite">Tenho um convite</button></div>`;
+  } else if (status() === 'erro' && mensagemErro()) {
     h += `<div class="banner red">${ico('erro')}<span class="t">${esc(mensagemErro())}<small>Suas alterações ficam guardadas neste aparelho.</small></span><button type="button" class="pill" id="pAjustes">Ajustes</button></div>`;
   }
   // Mais de 3 dias esperando (o servidor marca 'velho' e para de tentar sozinho): tentar de novo ou desistir.
@@ -235,6 +240,7 @@ function renderPend(est) {
   $('pend').innerHTML = h;
   if ($('pTentar')) $('pTentar').onclick = () => abrirCupom(p0.url);
   if ($('pAjustes')) $('pAjustes').onclick = () => $('btnConfig').click();
+  if ($('pConvite')) $('pConvite').onclick = () => dispatchEvent(new CustomEvent('mercado:entrada', { detail: 'codigo' }));
 }
 
 function renderFechada(est) {
@@ -253,6 +259,8 @@ function renderFechada(est) {
 // As duas formas de começar uma lista (tela da lista fechada e folha do botão "+").
 function cartoesNova(est) {
   const n = est.itens.filter(i => i.padrao > 0).length;
+  // Sem itens de costume, um caminho só: a compra rápida, com as sugestões para tocar.
+  if (semCostume(est)) return `<button type="button" class="abrir prim" data-nova="rapida"><span class="ic2">${ico('mes')}</span><span><b>Fazer a lista</b><small>Toque no que está faltando em casa</small></span>${ico('chev')}</button>`;
   return `<button type="button" class="abrir prim" data-nova="mes"><span class="ic2">${ico('mes')}</span><span><b>Compra do mês</b><small>Começa com os ${n} itens que vocês costumam comprar</small></span>${ico('chev')}</button>`
     + (servidorNovo() ? `<button type="button" class="abrir" data-nova="rapida"><span class="ic2">${ico('raio')}</span><span><b>Compra rápida</b><small>Começa vazia: ponha só o que está faltando</small></span>${ico('chev')}</button>` : '');
 }
@@ -263,6 +271,7 @@ function escolherNova(e) {
 }
 function abrirNova() {
   if (!servidorNovo()) { abrirMes(); return; }
+  if (semCostume(E())) { abrirRapida(); return; }
   $('nBody').innerHTML = cartoesNova(E());
   abrirFolha('sNova');
 }
@@ -749,7 +758,7 @@ function abrirFinalizar() {
 }
 
 /* ---------- atividade ---------- */
-const VERBO = { pegou: 'pegou', soltou: 'devolveu', faltou: 'não achou', adicionou: 'adicionou', removeu: 'apagou', finalizou: 'finalizou a compra', abriu: 'abriu a lista', fechou: 'fechou a lista', reabriu: 'reabriu a lista como estava' };
+const VERBO = { pegou: 'pegou', soltou: 'devolveu', faltou: 'não achou', adicionou: 'adicionou', removeu: 'apagou', finalizou: 'finalizou a compra', abriu: 'abriu a lista', fechou: 'fechou a lista', reabriu: 'reabriu a lista como estava', entrou: 'entrou na lista' };
 // 'abriu' com nome = jeito de abrir (o app antigo em cache mostra "abriu a lista compra rápida", que ainda se entende).
 const ABRIU = { 'compra rápida': 'abriu uma compra rápida', 'lista do mês': 'trouxe a lista do mês' };
 // 'importou' = cupom antigo guardado só no histórico (o app antigo em cache mostra a palavra crua, que ainda se entende).
@@ -789,7 +798,7 @@ function ligaMenu() {
   bm.onclick = e => {
     if (!menu.hidden) { fecha(); return; }
     const rap = rapida();
-    $('mMes').hidden = !rap;
+    $('mMes').hidden = !rap || semCostume(E());
     $('mLimpar').hidden = $('btnLimpar').hidden;
     $('mLimpar').querySelector('span').textContent = rap ? 'Esvaziar a compra' : 'Limpar marcações';
     menu.hidden = false; bm.setAttribute('aria-expanded', 'true');

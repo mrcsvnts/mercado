@@ -1,7 +1,7 @@
 {
   "name": "Mercado",
   "short_name": "Mercado",
-  "description": "Lista de compras da casa, ao vivo nos dois celulares.",
+  "description": "Lista de compras da casa, ao vivo em todos os celulares da lista.",
   "lang": "pt-BR",
   "dir": "ltr",
   "id": "./",

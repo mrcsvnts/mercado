@@ -5,12 +5,16 @@
 //   node dev/servidor.js --lento=800  → atrasa cada resposta da API (simula sinal ruim)
 //   node dev/servidor.js --rede     → aceita conexões da rede local (testar no celular)
 //   outras: --porta=5173  --dados=caminho/do/arquivo.json
+//   node dev/servidor.js --teste    → liga POST /dev (relógio, Properties, falhas simuladas): só para os testes
+//   node dev/servidor.js --api=     → o que /config.js entrega em API (padrão '/api'; vazio = app sem servidor configurado)
 //
 // Faz duas coisas:
 //   1) serve a pasta app/ como site estático;
 //   2) em POST /api roda o apps-script/Codigo.gs DE VERDADE dentro de node:vm, com imitações
 //      dos serviços do Apps Script (planilha em memória, Properties, Cache, UrlFetch, XmlService...).
 // O que seria a planilha fica em dev/dados.json.
+// Cada resposta de /api leva o cabeçalho X-Dev-Conta: quantas vezes aquela execução pegou cada trava, leu ou gravou
+// Properties, mexeu no cache e chamou a planilha (os testes conferem o "caminho rápido" por ele).
 'use strict';
 
 const http = require('node:http');
@@ -33,23 +37,64 @@ const PORTA = Number(opcao('porta', 5173));
 const LENTO = Number(opcao('lento', 0)) || 0;
 const DADOS = path.resolve(String(opcao('dados', path.join(__dirname, 'dados.json'))));
 const REDE = !!opcao('rede', false);
+const TESTE = !!opcao('teste', false);
+const API_CONFIG = String(opcao('api', '/api') === true ? '' : opcao('api', '/api'));
 const CHAVE_DEV = 'dev';
 
 // =====================================================================
 // O "mundo": tudo o que no Google ficaria guardado (planilha, Properties, cache)
 // =====================================================================
 
-const mundo = { abas: [], props: {}, cache: new Map(), sujo: false, novaData: ms => new Date(ms) };
+const mundo = {
+  abas: [], props: {}, cache: new Map(), sujo: false, novaData: ms => new Date(ms),
+  desloca: 0,       // relógio simulado: milissegundos somados à hora de verdade
+  falhar: null,     // {ponto, n, morre}: a n-ésima passagem pelo ponto lança erro (morre: a execução inteira "cai")
+  gatilho: null,    // {ponto, props}: ao passar pelo ponto, outra execução "grava" essas Properties no meio
+  ocupar: null,     // 'script' | 'user': na próxima execução, essa trava está com outro
+};
+const agora = () => Date.now() + mundo.desloca;
+
+// A execução em andamento (cada pedido é uma): contadores e travas que ela segura.
+let exec = null; let ultimaConta = null;
+const contaZero = () => ({ travaCasa: 0, travaPub: 0, planilha: 0, planilhaNaTrava: 0, propsLe: 0, propsLeTudo: 0, propsGrava: 0, cache: 0, busca: 0 });
+function conta(tipo) {
+  if (!exec) return;
+  if (exec.morta) throw new Error('Execução interrompida (simulado).');
+  exec.conta[tipo]++;
+  if (tipo === 'planilha' && exec.travaScript) exec.conta.planilhaNaTrava++;
+}
+// Ponto nomeado (ex.: 'insertSheet', 'setProperty:casas', 'cachePut:H:0'), para os testes de falha e de corrida.
+function passo(nome) {
+  const g = mundo.gatilho;
+  if (g && g.ponto === nome) {
+    mundo.gatilho = null;
+    Object.keys(g.props || {}).forEach(k => { if (g.props[k] == null) delete mundo.props[k]; else mundo.props[k] = String(g.props[k]); });
+    mundo.sujo = true;
+  }
+  const f = mundo.falhar;
+  if (f && f.ponto === nome && --f.n <= 0) {
+    mundo.falhar = null;
+    if (f.morre && exec) exec.morta = true;
+    throw new Error('Falha simulada em ' + nome + '.');
+  }
+}
+const LINHAS_NOVA = 1000; const COLUNAS_NOVA = 26;   // tamanho de uma aba recém-criada
 
 function carregar() {
   if (opcao('limpar', false)) { try { fs.unlinkSync(DADOS); } catch (e) {} }
   try {
     const d = JSON.parse(fs.readFileSync(DADOS, 'utf8'));
-    mundo.abas = (d.abas || []).map(a => ({ nome: a.nome, linhas: a.linhas || [], congeladas: a.congeladas || 0 }));
+    mundo.abas = (d.abas || []).map(a => ({
+      nome: a.nome, linhas: a.linhas || [], congeladas: a.congeladas || 0,
+      maxL: a.maxL || Math.max(LINHAS_NOVA, (a.linhas || []).length), maxC: a.maxC || COLUNAS_NOVA,
+    }));
     mundo.props = d.props || {};
   } catch (e) { mundo.abas = []; mundo.props = {}; }
-  if (!mundo.abas.length) mundo.abas.push({ nome: 'Página1', linhas: [], congeladas: 0 });   // planilha recém-criada
+  if (!mundo.abas.length) mundo.abas.push({ nome: 'Página1', linhas: [], congeladas: 0, maxL: LINHAS_NOVA, maxC: COLUNAS_NOVA });   // planilha recém-criada
+  // A casa do dono usa sempre a chave 'dev'. Na primeira vez ela está só na Property antiga (o Codigo.gs migra
+  // sozinho para o cabeçalho 'cab'); depois, no cabeçalho.
   mundo.props.chaveApi = CHAVE_DEV;
+  try { const c = JSON.parse(mundo.props.cab); if (c && typeof c === 'object') { c.k = CHAVE_DEV; mundo.props.cab = JSON.stringify(c); } } catch (e) {}
   mundo.sujo = true;
 }
 
@@ -78,6 +123,9 @@ function fazIntervalo(aba, l, c, nl, nc) {
   if (!(l >= 1) || !(c >= 1) || !(nl >= 1) || !(nc >= 1)) {
     throw new Error('Intervalo inválido na aba ' + aba.nome + ': getRange(' + [l, c, nl, nc].join(', ') + ')');
   }
+  if (l + nl - 1 > aba.maxL || c + nc - 1 > aba.maxC) {
+    throw new Error('Intervalo fora da aba ' + aba.nome + ' (' + aba.maxL + ' linhas x ' + aba.maxC + ' colunas): getRange(' + [l, c, nl, nc].join(', ') + ')');
+  }
   const celula = (i, j) => { const r = aba.linhas[l - 1 + i]; return r ? r[c - 1 + j] : ''; };
   const poe = (i, j, v) => {
     while (aba.linhas.length < l + i) aba.linhas.push([]);
@@ -88,25 +136,28 @@ function fazIntervalo(aba, l, c, nl, nc) {
   };
   const R = {
     getValues() {
+      conta('planilha');
       const out = [];
       for (let i = 0; i < nl; i++) { const r = []; for (let j = 0; j < nc; j++) r.push(entrega(celula(i, j))); out.push(r); }
       return out;
     },
-    getValue() { return entrega(celula(0, 0)); },
+    getValue() { conta('planilha'); return entrega(celula(0, 0)); },
     setValues(m) {
+      conta('planilha'); passo('setValues'); passo('setValues:' + aba.nome);
       if (!Array.isArray(m) || m.length !== nl || m.some(r => !Array.isArray(r) || r.length !== nc)) {
         throw new Error('O número de linhas ou colunas dos dados não bate com o intervalo (' + nl + ' x ' + nc + ') na aba ' + aba.nome + '.');
       }
       for (let i = 0; i < nl; i++) for (let j = 0; j < nc; j++) poe(i, j, m[i][j]);
       return R;
     },
-    setValue(v) { for (let i = 0; i < nl; i++) for (let j = 0; j < nc; j++) poe(i, j, v); return R; },
+    setValue(v) { conta('planilha'); for (let i = 0; i < nl; i++) for (let j = 0; j < nc; j++) poe(i, j, v); return R; },
     clearContent() {
+      conta('planilha');
       for (let i = 0; i < nl; i++) { const r = aba.linhas[l - 1 + i]; if (r) for (let j = 0; j < nc; j++) if (c - 1 + j < r.length) r[c - 1 + j] = ''; }
       mundo.sujo = true; return R;
     },
     clear() { return R.clearContent(); },
-    setNumberFormat() { return R; },
+    setNumberFormat() { conta('planilha'); return R; },
     setFontWeight() { return R; },
     getNumRows() { return nl; },
     getNumColumns() { return nc; },
@@ -116,36 +167,72 @@ function fazIntervalo(aba, l, c, nl, nc) {
 
 function fazAba(aba) {
   const ultima = () => { for (let i = aba.linhas.length - 1; i >= 0; i--) if (aba.linhas[i].some(v => !vazia(v))) return i + 1; return 0; };
+  // Como na planilha de verdade: a aba tem um número de linhas e de colunas, e escrever além do fim dá erro.
+  const tira = (n, q) => {
+    n = Number(n); q = q === undefined ? 1 : Number(q);
+    if (!(n >= 1) || !(q >= 1) || n + q - 1 > aba.maxL) throw new Error('deleteRows fora da aba ' + aba.nome + '.');
+    if (q >= aba.maxL) throw new Error('Não dá para apagar todas as linhas da aba ' + aba.nome + '.');
+    aba.linhas.splice(n - 1, q); aba.maxL -= q; mundo.sujo = true;
+  };
   const S = {
     getName() { return aba.nome; },
-    setName(n) { aba.nome = String(n); mundo.sujo = true; return S; },
-    getLastRow: ultima,
-    getLastColumn() { let m = 0; aba.linhas.forEach(r => { for (let j = r.length - 1; j >= m; j--) if (!vazia(r[j])) { m = j + 1; break; } }); return m; },
-    getMaxRows() { return Math.max(1000, aba.linhas.length); },
-    getMaxColumns() { return 26; },
-    insertColumnsAfter() { return S; },
-    insertRowsAfter() { return S; },
+    setName(n) { conta('planilha'); aba.nome = String(n); mundo.sujo = true; return S; },
+    getLastRow() { conta('planilha'); return ultima(); },
+    getLastColumn() { conta('planilha'); let m = 0; aba.linhas.forEach(r => { for (let j = r.length - 1; j >= m; j--) if (!vazia(r[j])) { m = j + 1; break; } }); return m; },
+    getMaxRows() { conta('planilha'); return aba.maxL; },
+    getMaxColumns() { conta('planilha'); return aba.maxC; },
+    insertColumnsAfter(depois, q) {
+      conta('planilha'); depois = Number(depois); q = q === undefined ? 1 : Number(q);
+      if (!(depois >= 1) || depois > aba.maxC || !(q >= 1)) throw new Error('insertColumnsAfter fora da aba ' + aba.nome + '.');
+      aba.linhas.forEach(r => { if (r.length > depois) r.splice(depois, 0, ...new Array(q).fill('')); });
+      aba.maxC += q; mundo.sujo = true; return S;
+    },
+    insertRowsAfter(depois, q) {
+      conta('planilha'); depois = Number(depois); q = q === undefined ? 1 : Number(q);
+      if (!(depois >= 1) || depois > aba.maxL || !(q >= 1)) throw new Error('insertRowsAfter fora da aba ' + aba.nome + '.');
+      if (aba.linhas.length > depois) aba.linhas.splice(depois, 0, ...Array.from({ length: q }, () => []));
+      aba.maxL += q; mundo.sujo = true; return S;
+    },
+    deleteColumns(c, q) {
+      conta('planilha'); c = Number(c); q = q === undefined ? 1 : Number(q);
+      if (!(c >= 1) || !(q >= 1) || c + q - 1 > aba.maxC || q >= aba.maxC) throw new Error('deleteColumns fora da aba ' + aba.nome + '.');
+      aba.linhas.forEach(r => { r.splice(c - 1, q); });
+      aba.maxC -= q; mundo.sujo = true; return S;
+    },
     getRange(l, c, nl, nc) { return fazIntervalo(aba, l, c, nl, nc); },
     getDataRange() { return fazIntervalo(aba, 1, 1, Math.max(ultima(), 1), Math.max(S.getLastColumn(), 1)); },
-    appendRow(r) { aba.linhas.length = ultima(); aba.linhas.push(Array.from(r, guarda)); mundo.sujo = true; return S; },
-    deleteRow(n) { if (n >= 1 && n <= aba.linhas.length) aba.linhas.splice(n - 1, 1); mundo.sujo = true; return S; },
-    deleteRows(n, q) { if (n >= 1) aba.linhas.splice(n - 1, q); mundo.sujo = true; return S; },
-    setFrozenRows(n) { aba.congeladas = n; mundo.sujo = true; return S; },
-    clear() { aba.linhas = []; mundo.sujo = true; return S; },
+    appendRow(r) {
+      conta('planilha');
+      if (r.length > aba.maxC) throw new Error('appendRow com mais colunas do que a aba ' + aba.nome + ' tem.');
+      aba.linhas.length = ultima(); aba.linhas.push(Array.from(r, guarda));
+      if (aba.linhas.length > aba.maxL) aba.maxL = aba.linhas.length;
+      mundo.sujo = true; return S;
+    },
+    deleteRow(n) { conta('planilha'); tira(n, 1); return S; },
+    deleteRows(n, q) { conta('planilha'); tira(n, q); return S; },
+    setFrozenRows(n) { conta('planilha'); aba.congeladas = n; mundo.sujo = true; return S; },
+    clear() { conta('planilha'); aba.linhas = []; mundo.sujo = true; return S; },
     clearContents() { return S.clear(); },
   };
   return S;
 }
 
 const planilha = {
-  getSheetByName(n) { const a = mundo.abas.find(x => x.nome === n); return a ? fazAba(a) : null; },
+  getSheetByName(n) { conta('planilha'); const a = mundo.abas.find(x => x.nome === n); return a ? fazAba(a) : null; },
   insertSheet(n) {
+    conta('planilha'); passo('insertSheet'); passo('insertSheet:' + n);
     if (mundo.abas.some(x => x.nome === n)) throw new Error('Já existe uma página com o nome "' + n + '".');
-    const a = { nome: String(n || 'Página' + (mundo.abas.length + 1)), linhas: [], congeladas: 0 };
+    if (mundo.abas.length >= 200) throw new Error('A planilha chegou ao limite de 200 páginas.');
+    const a = { nome: String(n || 'Página' + (mundo.abas.length + 1)), linhas: [], congeladas: 0, maxL: LINHAS_NOVA, maxC: COLUNAS_NOVA };
     mundo.abas.push(a); mundo.sujo = true; return fazAba(a);
   },
-  getSheets() { return mundo.abas.map(fazAba); },
-  deleteSheet(s) { const n = s.getName(); mundo.abas = mundo.abas.filter(x => x.nome !== n); mundo.sujo = true; },
+  getSheets() { conta('planilha'); return mundo.abas.map(fazAba); },
+  deleteSheet(s) {
+    conta('planilha'); passo('deleteSheet');
+    const n = s.getName();
+    if (mundo.abas.length <= 1) throw new Error('Não dá para apagar a única página da planilha.');
+    mundo.abas = mundo.abas.filter(x => x.nome !== n); mundo.sujo = true;
+  },
   getName() { return 'Lista do Mercado (local)'; },
   getId() { return 'planilha-local'; },
   getUrl() { return 'http://localhost:' + PORTA + '/'; },
@@ -154,29 +241,57 @@ const planilha = {
 
 // ---------- Properties, Cache, Lock ----------
 
+const tem = k => Object.prototype.hasOwnProperty.call(mundo.props, k);
+const EH_CAB = /^(?:[a-z2-9]{6}:)?cab$/;   // o cabeçalho de uma casa
 const propriedades = {
-  getProperty(k) { return Object.prototype.hasOwnProperty.call(mundo.props, k) ? mundo.props[k] : null; },
+  getProperty(k) { conta('propsLe'); passo('getProperty:' + k); return tem(k) ? mundo.props[k] : null; },
   setProperty(k, v) {
-    v = String(v);
+    conta('propsGrava'); passo('setProperty'); passo('setProperty:' + k);
+    k = String(k); v = String(v);
     if (Buffer.byteLength(v, 'utf8') > 9 * 1024) throw new Error('Property "' + k + '" passou de 9 KB (limite do Apps Script).');
+    // O cabeçalho de uma casa só muda com a trava de script. A exceção é a criação (ele ainda não existe).
+    if (EH_CAB.test(k) && tem(k) && exec && !exec.travaScript) throw new Error('O cabeçalho "' + k + '" foi gravado sem a trava de script.');
+    let total = Buffer.byteLength(k + v, 'utf8');
+    Object.keys(mundo.props).forEach(n => { if (n !== k) total += Buffer.byteLength(n + mundo.props[n], 'utf8'); });
+    if (total > 500 * 1024) throw new Error('As Properties passaram de 500 KB (limite do Apps Script).');
     mundo.props[k] = v; mundo.sujo = true; return propriedades;
   },
-  setProperties(o) { Object.keys(o).forEach(k => propriedades.setProperty(k, o[k])); return propriedades; },
-  getProperties() { return Object.assign({}, mundo.props); },
-  deleteProperty(k) { delete mundo.props[k]; mundo.sujo = true; return propriedades; },
-  getKeys() { return Object.keys(mundo.props); },
+  setProperties(o, apagaOutras) {
+    if (apagaOutras) throw new Error('setProperties(obj, true) apagaria as Properties de todas as casas.');
+    Object.keys(o).forEach(k => propriedades.setProperty(k, o[k])); return propriedades;
+  },
+  getProperties() { conta('propsLeTudo'); return Object.assign({}, mundo.props); },
+  deleteProperty(k) { conta('propsGrava'); passo('deleteProperty:' + k); delete mundo.props[k]; mundo.sujo = true; return propriedades; },
+  getKeys() { conta('propsLeTudo'); return Object.keys(mundo.props); },
 };
 
+const le = k => { const e = mundo.cache.get(k); if (!e) return null; if (e.ate < agora()) { mundo.cache.delete(k); return null; } return e.v; };
 const cache = {
-  get(k) { const e = mundo.cache.get(k); if (!e) return null; if (e.ate < Date.now()) { mundo.cache.delete(k); return null; } return e.v; },
-  put(k, v, seg) { mundo.cache.set(String(k), { v: String(v), ate: Date.now() + (Number(seg) || 600) * 1000 }); },
-  getAll(ks) { const o = {}; ks.forEach(k => { const v = cache.get(k); if (v !== null) o[k] = v; }); return o; },
+  get(k) { conta('cache'); return le(String(k)); },
+  put(k, v, seg) { conta('cache'); passo('cachePut:' + k); mundo.cache.set(String(k), { v: String(v), ate: agora() + Math.min(Number(seg) || 600, 21600) * 1000 }); },
+  getAll(ks) { conta('cache'); const o = {}; ks.forEach(k => { const v = le(String(k)); if (v !== null) o[k] = v; }); return o; },
   putAll(o, seg) { Object.keys(o).forEach(k => cache.put(k, o[k], seg)); },
-  remove(k) { mundo.cache.delete(k); },
-  removeAll(ks) { ks.forEach(k => mundo.cache.delete(k)); },
+  remove(k) { conta('cache'); mundo.cache.delete(String(k)); },
+  removeAll(ks) { conta('cache'); ks.forEach(k => mundo.cache.delete(String(k))); },
 };
 
-const trava = { waitLock() {}, tryLock() { return true; }, releaseLock() {}, hasLock() { return true; } };
+// Duas travas com estado: a de script (a "trava de casa" do Codigo.gs) e a de usuário (a "trava pública").
+// O servidor local atende um pedido de cada vez, então ninguém disputa de verdade: 'ocupar' simula a trava com outro.
+function fazTrava(tipo) {
+  const campo = tipo === 'script' ? 'travaScript' : 'travaUser';
+  const pega = () => {
+    conta(tipo === 'script' ? 'travaCasa' : 'travaPub');
+    if (mundo.ocupar === tipo) { exec.conta[tipo === 'script' ? 'travaCasa' : 'travaPub']--; return false; }
+    exec[campo] = true; return true;
+  };
+  return {
+    waitLock() { if (!pega()) throw new Error('Lock timeout: another process was holding the lock for too long.'); },
+    tryLock() { return pega(); },
+    releaseLock() { if (exec) exec[campo] = false; },
+    hasLock() { return !!(exec && exec[campo]); },
+  };
+}
+const travaScript = fazTrava('script'); const travaUser = fazTrava('user');
 
 // ---------- Utilities ----------
 
@@ -208,6 +323,7 @@ const XML_PENDENTE = '<?xml version="1.0" encoding="UTF-8"?>\n' +
 
 const buscador = {
   fetch(url) {
+    conta('busca');                                   // idas à SEFAZ (o teto por dia de cada casa é medido por aqui)
     url = String(url);
     let txt;
     if (/pendente/i.test(url)) txt = XML_PENDENTE;
@@ -217,7 +333,7 @@ const buscador = {
       // (assim dá para importar mais de um cupom de teste).
       // Para testar cupom antigo: "&dia=aaaa-mm-dd" no link define a data da nota.
       const dia = url.match(/[?&]dia=(\d{4}-\d{2}-\d{2})/);
-      txt = txt.replace(/<dhEmi>\d{4}-\d{2}-\d{2}/, '<dhEmi>' + (dia ? dia[1] : formataData(Date.now(), 'America/Recife', 'yyyy-MM-dd')));
+      txt = txt.replace(/<dhEmi>\d{4}-\d{2}-\d{2}/, '<dhEmi>' + (dia ? dia[1] : formataData(agora(), 'America/Recife', 'yyyy-MM-dd')));
       const m = url.match(/(\d{44})/);
       if (m) txt = txt.replace(/Id="NFe\d{44}"/, 'Id="NFe' + m[1] + '"');
     } else throw new Error('DNS error: ' + url);
@@ -283,10 +399,6 @@ const servicoXml = {
 
 // ---------- O resto (o mínimo para o Codigo.gs carregar e rodar) ----------
 
-function saidaHtml(txt) {
-  const o = { setTitle() { return o; }, addMetaTag() { return o; }, setXFrameOptionsMode() { return o; }, getContent() { return txt; }, __html: true };
-  return o;
-}
 function saidaTexto(txt) {
   const o = { tipo: 'text/plain', setMimeType(t) { o.tipo = t; return o; }, getContent() { return txt; }, getMimeType() { return o.tipo; } };
   return o;
@@ -294,20 +406,16 @@ function saidaTexto(txt) {
 
 function servicos() {
   return {
-    SpreadsheetApp: { getActive() { return planilha; }, getActiveSpreadsheet() { return planilha; }, flush() {} },
+    SpreadsheetApp: { getActive() { return planilha; }, getActiveSpreadsheet() { return planilha; }, flush() { conta('planilha'); passo('flush'); } },
     PropertiesService: { getScriptProperties() { return propriedades; } },
     CacheService: { getScriptCache() { return cache; } },
-    LockService: { getScriptLock() { return trava; } },
+    LockService: { getScriptLock() { return travaScript; }, getUserLock() { return travaUser; } },
     Utilities: utilitarios,
     Session: { getActiveUser() { return { getEmail() { return ''; } }; }, getScriptTimeZone() { return 'America/Recife'; } },
     Logger: { log(...a) { console.log('[Logger]', ...a); } },
     console: console,
     ContentService: { MimeType: { JSON: 'application/json', TEXT: 'text/plain' }, createTextOutput: saidaTexto },
-    HtmlService: {
-      XFrameOptionsMode: { DEFAULT: 'DEFAULT', ALLOWALL: 'ALLOWALL' },
-      createHtmlOutputFromFile(n) { return saidaHtml(fs.readFileSync(path.join(path.dirname(CODIGO), n + '.html'), 'utf8')); },
-      createHtmlOutput: saidaHtml,
-    },
+    // Não existe HtmlService: o Codigo.gs não entrega mais página nenhuma (se voltar a usar, o erro aparece aqui).
     ScriptApp: { getService() { return { getUrl() { return 'http://localhost:' + PORTA + '/api'; } }; } },
     UrlFetchApp: buscador,
     XmlService: servicoXml,
@@ -330,13 +438,41 @@ function compila() {
 }
 
 // Cada chamada roda num contexto novo, como cada execução no Apps Script.
+const RELOGIO = '(off) => { if (!off) return; const D = Date; ' +
+  'class Relogio extends D { constructor(...a) { if (a.length) super(...a); else super(D.now() + off); } static now() { return D.now() + off; } } ' +
+  'globalThis.Date = Relogio; }';
 function executa(funcao, argumento) {
   const ctx = vm.createContext(servicos());
-  compila().runInContext(ctx);
-  mundo.novaData = vm.runInContext('(ms) => new Date(ms)', ctx);
+  vm.runInContext(RELOGIO, ctx)(mundo.desloca);     // o relógio simulado vale para o Date de dentro do Codigo.gs
+  exec = { conta: contaZero(), travaScript: false, travaUser: false, morta: false };
   try {
+    compila().runInContext(ctx);
+    mundo.novaData = vm.runInContext('(ms) => new Date(ms)', ctx);
     return vm.runInContext('(f, a) => globalThis[f](a)', ctx)(funcao, argumento);
-  } finally { salvar(); }
+  } finally {
+    ultimaConta = exec.conta; exec = null; mundo.ocupar = null;
+    salvar();
+  }
+}
+
+// POST /dev (só com --teste): mexe no mundo de fora. Corpo JSON, todos os campos opcionais:
+//   relogio: <ms>            a hora simulada passa a ser essa (null volta à hora de verdade);  avanca: <ms> soma
+//   props: {nome: valor}     grava Properties (null apaga)
+//   falhar: {ponto, n, morre}  ver 'passo';  gatilho: {ponto, props};  ocupar: 'script' | 'user'
+//   cacheApaga: '<regex>'    tira do cache as chaves que casam
+// Devolve {ok, agora, props, cache:{chave: valor}}.
+function dev(corpo) {
+  const d = corpo && typeof corpo === 'object' ? corpo : {};
+  if ('relogio' in d) mundo.desloca = d.relogio == null ? 0 : Number(d.relogio) - Date.now();
+  if (d.avanca) mundo.desloca += Number(d.avanca);
+  if (d.props) { Object.keys(d.props).forEach(k => { if (d.props[k] == null) delete mundo.props[k]; else mundo.props[k] = String(d.props[k]); }); mundo.sujo = true; }
+  if ('falhar' in d) mundo.falhar = d.falhar ? { ponto: String(d.falhar.ponto || d.falhar), n: Number(d.falhar.n) || 1, morre: !!d.falhar.morre } : null;
+  if ('gatilho' in d) mundo.gatilho = d.gatilho ? { ponto: String(d.gatilho.ponto), props: d.gatilho.props || {} } : null;
+  if ('ocupar' in d) mundo.ocupar = d.ocupar || null;
+  if (d.cacheApaga) { const re = new RegExp(d.cacheApaga); [...mundo.cache.keys()].forEach(k => { if (re.test(k)) mundo.cache.delete(k); }); }
+  salvar();
+  const vivo = {}; mundo.cache.forEach((e, k) => { if (e.ate >= agora()) vivo[k] = e.v; });
+  return { ok: true, agora: agora(), props: mundo.props, cache: vivo };
 }
 
 // =====================================================================
@@ -384,7 +520,7 @@ function estatico(req, res, caminho) {
 function api(req, res, url) {
   const manda = saida => {
     const corpo = saida && typeof saida.getContent === 'function' ? saida.getContent() : JSON.stringify(saida);
-    const fim = () => responde(res, 200, 'application/json; charset=utf-8', corpo, CORS);
+    const fim = () => responde(res, 200, 'application/json; charset=utf-8', corpo, Object.assign({ 'X-Dev-Conta': JSON.stringify(ultimaConta || contaZero()) }, CORS));
     if (LENTO) setTimeout(fim, LENTO); else fim();
   };
   const falha = e => {
@@ -394,7 +530,7 @@ function api(req, res, url) {
   if (req.method === 'OPTIONS') { res.writeHead(204, Object.assign({}, CORS, SEM_CACHE)); return res.end(); }
   if (req.method === 'GET') {
     const parametros = Object.fromEntries(url.searchParams);
-    // ?pagina=1 imita abrir a URL /exec no navegador (sem ?api): serve para testar que o doGet não entrega o app antigo sem a chave.
+    // ?pagina=1 imita abrir a URL /exec no navegador (sem ?api): serve para testar que o doGet não entrega página nenhuma.
     if (!parametros.api && !parametros.pagina) parametros.api = '1';
     try { return manda(executa('doGet', { parameter: parametros })); } catch (e) { return falha(e); }
   }
@@ -422,6 +558,19 @@ function sobe() {
     try { url = new URL(req.url, 'http://localhost'); }
     catch (e) { return responde(res, 400, 'text/plain; charset=utf-8', 'Endereço inválido.'); }
     if (url.pathname === '/api') return api(req, res, url);
+    if (url.pathname === '/dev' && TESTE && req.method === 'POST') {
+      const pedacos = [];
+      req.on('data', p => pedacos.push(p));
+      req.on('end', () => {
+        try { responde(res, 200, 'application/json; charset=utf-8', JSON.stringify(dev(JSON.parse(Buffer.concat(pedacos).toString('utf8') || '{}')))); }
+        catch (e) { responde(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, erro: String(e && e.message || e) })); }
+      });
+      return;
+    }
+    // O endereço do servidor que o app usa (em produção, app/config.js é gravado na publicação).
+    if (url.pathname === '/config.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+      return responde(res, 200, 'text/javascript; charset=utf-8', req.method === 'HEAD' ? '' : 'export const API = ' + JSON.stringify(API_CONFIG) + ';\n');
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') return responde(res, 405, 'text/plain; charset=utf-8', 'Método não aceito.');
     estatico(req, res, url.pathname);
   });
@@ -443,4 +592,4 @@ function sobe() {
 }
 
 if (require.main === module) sobe();
-module.exports = { leXml, formataData, carregar, executa, mundo };
+module.exports = { leXml, formataData, carregar, executa, mundo, dev };
