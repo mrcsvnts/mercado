@@ -299,13 +299,7 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] body.modo #vLista .qty{height:40px;font-size:16px}
 
 /* lista fechada */
-[data-pele="m3"] .done-card{margin-top:16px;padding:32px 24px 20px;border-radius:var(--r-xl);text-align:center}
-[data-pele="m3"] .done-card .ok,[data-pele="m3"] .boas-logo{clip-path:polygon(100% 50%,99.200% 54.3%,97% 58.3%,94.600% 61.9%,92.800% 65.6%,91.800% 69.5%,91.400% 73.9%,90.400% 78.3%,88.300% 82.1%,84.900% 84.9%,80.700% 86.6%,76.500% 87.8%,72.800% 89.4%,69.500% 91.8%,66.300% 94.9%,62.800% 97.7%,58.700% 99.2%,54.300% 99.2%,50% 97.8%,46% 96%,42.100% 94.8%,38.100% 94.6%,33.700% 94.9%,29.100% 94.7%,25% 93.3%,21.700% 90.4%,19.300% 86.6%,17.400% 82.6%,15.100% 79.2%,12.200% 76.5%,8.600% 73.9%,5.300% 70.9%,3% 67.1%,2.300% 62.8%,3% 58.3%,4% 54%,4.500% 50%,4% 46%,3% 41.7%,2.300% 37.2%,3% 32.9%,5.300% 29.1%,8.600% 26.1%,12.200% 23.5%,15.100% 20.8%,17.400% 17.4%,19.300% 13.4%,21.700% 9.6%,25% 6.7%,29.100% 5.3%,33.700% 5.1%,38.100% 5.4%,42.100% 5.2%,46% 4%,50% 2.3%,54.300% .8%,58.700% .8%,62.800% 2.3%,66.300% 5.1%,69.500% 8.2%,72.800% 10.6%,76.500% 12.2%,80.700% 13.4%,84.900% 15.1%,88.300% 17.9%,90.400% 21.7%,91.400% 26.1%,91.800% 30.5%,92.800% 34.4%,94.600% 38.1%,97% 41.7%,99.200% 45.7%)}
-[data-pele="m3"] .done-card .ok{width:80px;height:80px;margin:0 auto 16px;display:grid;place-items:center;background:var(--md-primary-container);color:var(--md-on-primary-container)}
-[data-pele="m3"] .done-card .ok svg{width:40px;height:40px}
-[data-pele="m3"] .done-card h2{margin:0 0 4px;font:400 24px/32px var(--f);letter-spacing:0}
-[data-pele="m3"] .done-card p{margin:0;color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px}
-[data-pele="m3"] .done-card .tot{display:block;margin:8px 0 4px;font:500 36px/44px var(--f);letter-spacing:0}
+[data-pele="m3"] :is(.ini-vazio-ic,.res-ic,.boas-logo){clip-path:polygon(100% 50%,99.200% 54.3%,97% 58.3%,94.600% 61.9%,92.800% 65.6%,91.800% 69.5%,91.400% 73.9%,90.400% 78.3%,88.300% 82.1%,84.900% 84.9%,80.700% 86.6%,76.500% 87.8%,72.800% 89.4%,69.500% 91.8%,66.300% 94.9%,62.800% 97.7%,58.700% 99.2%,54.300% 99.2%,50% 97.8%,46% 96%,42.100% 94.8%,38.100% 94.6%,33.700% 94.9%,29.100% 94.7%,25% 93.3%,21.700% 90.4%,19.300% 86.6%,17.400% 82.6%,15.100% 79.2%,12.200% 76.5%,8.600% 73.9%,5.300% 70.9%,3% 67.1%,2.300% 62.8%,3% 58.3%,4% 54%,4.500% 50%,4% 46%,3% 41.7%,2.300% 37.2%,3% 32.9%,5.300% 29.1%,8.600% 26.1%,12.200% 23.5%,15.100% 20.8%,17.400% 17.4%,19.300% 13.4%,21.700% 9.6%,25% 6.7%,29.100% 5.3%,33.700% 5.1%,38.100% 5.4%,42.100% 5.2%,46% 4%,50% 2.3%,54.300% .8%,58.700% .8%,62.800% 2.3%,66.300% 5.1%,69.500% 8.2%,72.800% 10.6%,76.500% 12.2%,80.700% 13.4%,84.900% 15.1%,88.300% 17.9%,90.400% 21.7%,91.400% 26.1%,91.800% 30.5%,92.800% 34.4%,94.600% 38.1%,97% 41.7%,99.200% 45.7%)}
 [data-pele="m3"] .abrir{display:flex;align-items:center;gap:16px;width:100%;min-height:72px;margin-top:8px;padding:12px 16px;border-radius:var(--r-li);background-color:var(--item);text-align:left;transition:border-radius var(--d-fast) var(--sp-fast)}
 [data-pele="m3"] .abrir:active{border-radius:var(--r-m)}
 [data-pele="m3"] .abrir .ic2{flex:none;width:40px;height:40px;border-radius:var(--r-m);display:grid;place-items:center;background:var(--md-primary-container);color:var(--md-on-primary-container)}
@@ -313,8 +307,8 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .abrir b{display:block;font:500 16px/24px var(--f);letter-spacing:.15px}
 [data-pele="m3"] .abrir small{display:block;color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px}
 [data-pele="m3"] .abrir .chev{color:var(--md-on-surface-variant)}
-/* lista fechada: folga no fim para o botão flutuante não ficar por cima do último cartão */
-[data-pele="m3"] #fechada{padding-bottom:72px}
+/* tela inicial: folga no fim para o botão flutuante não ficar por cima do último cartão */
+[data-pele="m3"] #fechada{display:flex;flex-direction:column;gap:12px;padding:12px 0 72px}
 [data-pele="m3"] .abrir.prim{background-color:var(--md-primary);color:var(--md-on-primary)}
 [data-pele="m3"] .abrir.prim .ic2{background:var(--md-on-primary);color:var(--md-primary)}
 [data-pele="m3"] .abrir.prim :is(small,.chev){color:inherit}
@@ -522,9 +516,14 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .stats3 b{font:600 16px/24px var(--f);letter-spacing:.15px}
 
 /* ---------- snackbar (no lugar do toast) e diálogo ---------- */
-[data-pele="m3"] .toast{position:fixed;z-index:30;left:max(16px,calc(50% - 304px));right:max(16px,calc(50% - 304px));bottom:calc(76px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:8px;min-height:48px;padding:14px 16px;border-radius:var(--r-xs);background:var(--md-inverse-surface);color:var(--md-inverse-on-surface);box-shadow:var(--el3);font:400 14px/20px var(--f);letter-spacing:.25px;animation:m3-sobe var(--d-def) var(--sp-def)}
-[data-pele="m3"] .toast button{flex:none;height:36px;margin:-8px -8px -8px auto;padding:0 12px;border-radius:18px;color:var(--md-inverse-primary);font:500 14px/20px var(--f);letter-spacing:.1px;transition:border-radius var(--d-fast) var(--sp-fast)}
-[data-pele="m3"] .toast.forte{top:calc(72px + env(safe-area-inset-top,0px));bottom:auto;align-items:flex-start;padding:16px;border-radius:var(--r-l);background:var(--md-aviso-container);color:var(--md-on-aviso-container);font:500 16px/24px var(--f);letter-spacing:.15px;animation-name:m3-desce}
+/* Aviso compacto: do tamanho do texto, uma linha quando tem botão (o que não couber vira "…"); o botão tem 44 de
+   altura de toque. Os tempos ficam em js/util.js (tempoDoAviso). */
+[data-pele="m3"] .toast{position:fixed;z-index:30;left:max(16px,calc(50% - 304px));right:max(16px,calc(50% - 304px));bottom:calc(76px + env(safe-area-inset-bottom,0px));width:fit-content;max-width:min(calc(100% - 32px),608px);box-sizing:border-box;margin-inline:auto;display:flex;align-items:center;gap:4px;min-height:40px;padding:10px 16px;border-radius:var(--r-m);background:var(--md-inverse-surface);color:var(--md-inverse-on-surface);box-shadow:var(--el2);font:400 14px/20px var(--f);letter-spacing:.25px;animation:m3-sobe var(--d-def) var(--sp-def)}
+[data-pele="m3"] .toast.acao{min-height:44px;padding:0 4px 0 16px}
+[data-pele="m3"] .toast.acao .toast-t{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-pele="m3"] .toast button{flex:none;height:44px;padding:0 12px;border-radius:22px;color:var(--md-inverse-primary);font:500 14px/20px var(--f);letter-spacing:.1px;white-space:nowrap;transition:border-radius var(--d-fast) var(--sp-fast)}
+[data-pele="m3"] .toast.forte{top:calc(72px + env(safe-area-inset-top,0px));bottom:auto;width:auto;align-items:flex-start;padding:16px;border-radius:var(--r-l);background:var(--md-aviso-container);color:var(--md-on-aviso-container);font:500 16px/24px var(--f);letter-spacing:.15px;animation-name:m3-desce}
+[data-pele="m3"] .toast.forte.acao .toast-t{white-space:normal}
 [data-pele="m3"] .toast.forte button{color:inherit;text-decoration:underline}
 @keyframes m3-sobe{from{transform:translateY(24px);opacity:0}}
 @keyframes m3-desce{from{transform:translateY(-24px);opacity:0}}
@@ -555,3 +554,66 @@ html[data-pele="m3"],[data-pele="m3"] body{background:var(--md-surface)}
 [data-pele="m3"] .instala b{font:500 16px/24px var(--f);letter-spacing:.15px}
 [data-pele="m3"] .instala p,[data-pele="m3"] .cv-sub{color:var(--md-on-surface-variant)}
 [data-pele="m3"] .instala .btn.soft{color:var(--md-primary);box-shadow:inset 0 0 0 1px var(--md-outline-variant)}
+
+/* ---------- tela inicial (lista fechada, ou aberta por outra pessoa): no máximo três blocos ---------- */
+[data-pele="m3"] .nav .navbtn.volta{order:-2;margin-left:-12px;color:var(--md-on-surface)}
+[data-pele="m3"] #fechada>*{margin-top:0}
+[data-pele="m3"] #vLista.sem-fab .fab{display:none}
+/* (1) a lista que está aberta: quem abriu, quanto já foi pego e o botão de entrar */
+[data-pele="m3"] .ini-aberta{padding:20px;border-radius:var(--r-xl);background:var(--md-primary-container);color:var(--md-on-primary-container)}
+[data-pele="m3"] .ini-quem{display:flex;align-items:center;gap:16px}
+[data-pele="m3"] .ini-quem>div{flex:1;min-width:0}
+[data-pele="m3"] .ini-av{flex:none;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--md-primary);color:var(--md-on-primary);font:500 22px/1 var(--f);letter-spacing:0}
+[data-pele="m3"] .ini-quem b{display:block;font:500 20px/26px var(--f);letter-spacing:0;overflow-wrap:anywhere}
+[data-pele="m3"] .ini-quem small{display:block;margin-top:2px;font:400 14px/20px var(--f);letter-spacing:.25px}
+[data-pele="m3"] .ini-prog{height:4px;margin-top:16px;border-radius:2px;background:color-mix(in srgb,var(--md-primary) 24%,transparent);overflow:hidden}
+[data-pele="m3"] .ini-prog i{display:block;height:100%;border-radius:2px;background:var(--md-primary);transition:width var(--d-slow) var(--sp-slow)}
+[data-pele="m3"] .ini-btn{display:block;width:100%;height:56px;margin-top:16px;padding:0 24px;border-radius:28px;background-color:var(--md-primary);color:var(--md-on-primary);font:500 16px/24px var(--f);letter-spacing:.15px;text-align:center;transition:border-radius var(--d-fast) var(--sp-fast)}
+[data-pele="m3"] .ini-btn:active{border-radius:var(--r-m)}
+/* (2) a última compra */
+[data-pele="m3"] .ini-ult{padding:20px;border-radius:var(--r-xl);background:var(--item)}
+[data-pele="m3"] .ini-over{color:var(--md-primary);font:600 14px/20px var(--f);letter-spacing:.1px}
+[data-pele="m3"] .ini-tot{margin-top:4px;font:500 36px/44px var(--f);letter-spacing:0;overflow-wrap:anywhere}
+[data-pele="m3"] .ini-sub{color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px;overflow-wrap:anywhere}
+[data-pele="m3"] .ini-selos{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+[data-pele="m3"] .ini-selo{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--r-s);background:var(--md-aviso-container);color:var(--md-on-aviso-container);font:500 14px/20px var(--f);letter-spacing:.1px}
+[data-pele="m3"] .ini-selo.bom{padding-left:8px;background:var(--md-primary-container);color:var(--md-on-primary-container)}
+[data-pele="m3"] .ini-selo svg{width:18px;height:18px}
+[data-pele="m3"] .ini-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+[data-pele="m3"] .ini-acts .lk-mini{position:relative;height:40px;padding:0 12px;border-radius:20px}
+[data-pele="m3"] .ini-acts .lk-mini::after{content:"";position:absolute;inset:-4px 0}
+/* com uma lista aberta na tela, a última compra é uma linha só (o aviso do cupom cabe na primeira dobra) */
+[data-pele="m3"] .ini-ult.mini{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 20px;border-radius:var(--r-l)}
+[data-pele="m3"] .ini-mini-t{flex:1;min-width:0}
+[data-pele="m3"] .ini-ult.mini .ini-over,[data-pele="m3"] .ini-ult.mini .ini-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-pele="m3"] .ini-ult.mini .pill{height:44px;border-radius:22px}
+/* casa nova, sem nenhuma compra: o botão de começar fica na tela (sem botão flutuante) */
+[data-pele="m3"] .ini-nova{margin:16px auto;width:auto;min-width:200px}
+/* o botão flutuante taparia o conteúdo (tela baixa, vários cartões): "Nova lista" fica na própria tela */
+[data-pele="m3"] #vLista.nova-na-tela .fab{display:none}
+[data-pele="m3"] #vLista.nova-na-tela .ini-nova.so-ios{display:block!important;margin:0 auto}
+[data-pele="m3"] .ini-vazio{padding:20px 24px 0;text-align:center}
+[data-pele="m3"] .ini-vazio-ic{width:72px;height:72px;margin:0 auto 16px;display:grid;place-items:center;background:var(--md-primary-container);font-size:34px;line-height:1}
+[data-pele="m3"] .ini-vazio h2{margin:0 0 4px;font:400 24px/32px var(--f);letter-spacing:0}
+[data-pele="m3"] .ini-vazio p{margin:0;color:var(--md-on-surface-variant);font:400 14px/20px var(--f);letter-spacing:.25px}
+[data-pele="m3"] .ini-nota{margin:4px 8px 0;text-align:center;color:var(--md-on-surface-variant);font:400 12px/16px var(--f);letter-spacing:.4px}
+
+/* ---------- resumo da compra (folha #sResumo e compra aberta pelo histórico) ---------- */
+[data-pele="m3"] .res-topo{padding:8px 8px 0;text-align:center}
+[data-pele="m3"] .res-ic{width:72px;height:72px;margin:0 auto 12px;display:grid;place-items:center;background:var(--md-secondary-container);color:var(--md-on-secondary-container)}
+[data-pele="m3"] .res-topo.bom .res-ic{background:var(--md-primary-container);color:var(--md-on-primary-container)}
+[data-pele="m3"] .res-ic svg{width:36px;height:36px}
+[data-pele="m3"] .res-topo h2{margin:0;font:400 28px/36px var(--f);letter-spacing:0}
+[data-pele="m3"] .res-topo p{margin:4px 0 0;color:var(--md-on-surface-variant);font:400 16px/24px var(--f);letter-spacing:.15px}
+[data-pele="m3"] .res-nums{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:20px}
+[data-pele="m3"] .res-nums>div{min-width:0;padding:16px 8px;border-radius:var(--r-li);background:var(--item);text-align:center}
+[data-pele="m3"] .res-nums b{display:block;font:500 24px/32px var(--f);letter-spacing:0;overflow-wrap:anywhere}
+[data-pele="m3"] .res-nums small{display:block;color:var(--md-on-surface-variant);font:500 12px/16px var(--f);letter-spacing:.5px}
+[data-pele="m3"] .res-linha{margin-top:12px;text-align:center}
+[data-pele="m3"] .res-l b{display:block;margin-bottom:2px;font-weight:600}
+
+/* ---------- cupom: importar o arquivo da nota ---------- */
+[data-pele="m3"] .passos{margin:12px 0 0;padding:12px 16px 12px 40px;border-radius:var(--r-l);background:var(--md-surface-container-highest);font:400 14px/20px var(--f);letter-spacing:.25px}
+[data-pele="m3"] .passos li+li{margin-top:6px}
+[data-pele="m3"] .lk-site{color:var(--md-primary);font-weight:600;text-decoration:underline;text-underline-offset:3px}
+[data-pele="m3"] .form textarea#nTxt{word-break:normal;min-height:112px}

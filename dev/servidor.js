@@ -321,11 +321,19 @@ const utilitarios = {
 const XML_PENDENTE = '<?xml version="1.0" encoding="UTF-8"?>\n' +
   '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><erro>236</erro></nfeProc>';
 
+const HTML_BLOQUEIO = '<!DOCTYPE html><html><head><title>Consulta NFC-e</title></head><body><form>' +
+  '<div class="g-recaptcha" data-sitekey="exemplo"></div><p>Marque a opção "Não sou um robô" para continuar.</p></form></body></html>';
+
 const buscador = {
   fetch(url) {
     conta('busca');                                   // idas à SEFAZ (o teto por dia de cada casa é medido por aqui)
     url = String(url);
     let txt;
+    // "&sefaz=fora" no link: a SEFAZ não responde. "&sefaz=bloqueio": responde a página do "não sou um robô".
+    if (/[?&]sefaz=fora/i.test(url)) throw new Error('Timeout: ' + url);
+    if (/[?&]sefaz=bloqueio/i.test(url)) {
+      return { getContentText() { return HTML_BLOQUEIO; }, getResponseCode() { return 200; }, getHeaders() { return {}; } };
+    }
     if (/pendente/i.test(url)) txt = XML_PENDENTE;
     else if (/sefaz\.pe\.gov\.br/i.test(url)) {
       txt = fs.readFileSync(NFCE, 'utf8');

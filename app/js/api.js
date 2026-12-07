@@ -130,7 +130,7 @@ export function atualizarLista(id, campos) {
 // Devolve quantas listas sobraram.
 export function removerLista(id) {
   const l = listas().filter(x => x.id !== id);
-  ['estado', 'fila', 'hist', 'era'].forEach(n => poe(chaveDe(n, id), null));
+  ['estado', 'fila', 'hist', 'era', 'entrada', 'resumo'].forEach(n => poe(chaveDe(n, id), null));
   if (id === '0') poe(K_CON, null);
   gravaListas(l);
   if (l.length && !l.some(x => x.id === pega(K_ATIVA))) poe(K_ATIVA, l[0].id);
@@ -292,7 +292,13 @@ async function postar(u, dados, espera) {
       if (ctl.signal.aborted) throw demora();
       throw erroDe(resp.ok ? 'O servidor da lista respondeu de um jeito inesperado.' : 'O servidor da lista não respondeu (erro ' + resp.status + ').', 'erro');
     }
-    if (!j || j.ok !== true) throw erroDe((j && j.erro) || 'Não deu certo. Tente de novo.', (j && j.codigo) || 'erro');
+    if (!j || j.ok !== true) {
+      const e = erroDe((j && j.erro) || 'Não deu certo. Tente de novo.', (j && j.codigo) || 'erro');
+      // A consulta do cupom na SEFAZ falhou: o servidor novo diz por quê e que vale oferecer o arquivo da nota.
+      if (j && typeof j.motivo === 'string') e.motivo = j.motivo;
+      if (j && j.importar === true) e.importar = true;
+      throw e;
+    }
     return j;
   } finally { clearTimeout(t); }
 }

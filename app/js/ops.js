@@ -11,7 +11,7 @@ const texto = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim()
 const celula = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().replace(/^[=+\-@\s]+/, '').slice(0, max).trim();
 // Limites por casa (MAX_ITENS, MAX_PENDENTES e MAX_PEND_LETRAS no Codigo.gs).
 const MAX_ITENS = 400, MAX_PENDENTES = 8, MAX_PEND_LETRAS = 2000;
-const linkSefaz = url => { if (String(url || '').trim().length > 400 || /[^\x20-\x7e]|["\\]/.test(String(url || '').trim())) return false; const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i); return !!m && /(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1]); };
+export const linkSefaz = url => { if (String(url || '').trim().length > 400 || /[^\x20-\x7e]|["\\]/.test(String(url || '').trim())) return false; const m = String(url || '').trim().match(/^https?:\/\/([^\/?#:@\s\\]+)(?::\d+)?(?:[\/?#]|$)/i); return !!m && /(^|\.)sefaz\.pe\.gov\.br$/i.test(m[1]); };
 const hoje = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 // Igual a chaveVelha_ no Codigo.gs: a chave do cupom traz o ano e o mês (AAMM); velha = de pelo menos 2 meses atrás.
 // Cupom assim não fica guardado "para importar depois".
@@ -36,6 +36,83 @@ export function retratoDaCompra(est) {
     itens: (est.itens || []).filter(i => i.qtd !== (rap ? 0 : i.padrao) || i.pego || i.obs || i.falta)
       .map(i => ({ id: i.id, qtd: i.qtd, pego: !!i.pego, por: i.por || '', quando: i.quando || null, obs: i.obs || '', falta: !!i.falta })),
   };
+}
+
+// Igual a curto_ no Codigo.gs: o começo do id de uma operação. É o id da abertura da lista que essa op criou.
+export function curto(id) {
+  const s = String(id || '');
+  return (s.replace(/[^0-9a-f]/gi, '').slice(0, 8) || s.replace(/[^0-9a-z]/gi, '').slice(0, 8)).toLowerCase();
+}
+
+// Resumo da compra em andamento, como o servidor grava ao finalizar (resumoMem_ no Codigo.gs). Só conta o que está na
+// compra (quantidade > 0): pegos, comPreco (quantos dos pegos têm preço), faltou e semPegar (até 20 nomes cada, na
+// ordem da lista; nFaltou e nSemPegar são as contagens inteiras) e quem ({nome: quantos pegou}).
+const MAX_RESUMO_NOMES = 20;
+export function resumoDaCompra(est) {
+  const fal = [], sem = [], quem = {}; let pegos = 0, comPreco = 0;
+  ((est && est.itens) || []).forEach(i => {
+    if (!(num(i.qtd) > 0)) return;
+    if (i.falta) fal.push(i);
+    else if (i.pego) {
+      pegos++;
+      if (i.preco != null && i.preco !== '' && num(i.preco) > 0) comPreco++;
+      if (i.por) quem[i.por] = (quem[i.por] || 0) + 1;
+    } else sem.push(i);
+  });
+  const nomes = l => l.slice().sort((a, b) => num(a.ordem) - num(b.ordem) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0))
+    .slice(0, MAX_RESUMO_NOMES).map(i => String(i.nome).slice(0, 40));
+  const q2 = {}; Object.keys(quem).sort((a, b) => quem[b] - quem[a] || (a < b ? -1 : 1)).slice(0, 10).forEach(n => { q2[n] = quem[n]; });
+  return { pegos, comPreco, faltou: nomes(fal), nFaltou: fal.length, semPegar: nomes(sem), nSemPegar: sem.length, quem: q2 };
+}
+
+// Enxuga o arquivo da nota antes de mandar ao servidor (ação 'lerNota', que aceita até 190.000 caracteres): tira o
+// que o servidor não lê. XML: impostos, assinatura, pagamento, transporte e afins. Página salva: scripts, estilos e os
+// atributos das tags (fica só 'class'). Texto colado: só os espaços repetidos. Não muda o que o servidor entende.
+export const MAX_NOTA_LETRAS = 190000;
+// Tudo aqui anda pelo texto uma vez só (como os leitores do servidor): nenhuma busca recomeça a cada "<" que abre e
+// não fecha. Um arquivo estragado de vários MB custa o mesmo que uma nota de verdade do mesmo tamanho: não trava a tela.
+// Tira cada trecho que vai de 'ini' até 'fim' (textos fixos). O que abre e não fecha fica como está.
+function tiraEntre(t, ini, fim) {
+  let p = t.indexOf(ini); if (p < 0) return t;
+  let out = '', de = 0;
+  while (p >= 0) {
+    const f = t.indexOf(fim, p + ini.length); if (f < 0) break;
+    out += t.slice(de, p); de = f + fim.length; p = t.indexOf(ini, de);
+  }
+  return out + t.slice(de);
+}
+// Tira os elementos inteiros, da abertura ao primeiro fechamento de mesmo nome. 'abre' é a regex global da abertura,
+// com o nome no grupo 1. Nome que abre e não fecha mais adiante só é procurado uma vez.
+function tiraElementos(t, abre, semCaixa) {
+  const semFim = {};
+  let out = '', de = 0, m;
+  abre.lastIndex = 0;
+  while ((m = abre.exec(t))) {
+    const nome = semCaixa ? m[1].toLowerCase() : m[1];
+    if (semFim[nome] || /\/\s*>$/.test(m[0])) continue;   // <dest/> não tem miolo
+    const fecha = new RegExp('</(?:[\\w.-]{1,20}:)?' + nome + '\\s{0,20}>', semCaixa ? 'gi' : 'g');
+    fecha.lastIndex = abre.lastIndex;
+    const f = fecha.exec(t);
+    if (!f) { semFim[nome] = true; continue; }
+    out += t.slice(de, m.index); de = abre.lastIndex = fecha.lastIndex;
+  }
+  return out + t.slice(de);
+}
+export function enxugarNota(texto) {
+  let t = String(texto == null ? '' : texto).replace(/^﻿/, '');
+  if (/<(?:[\w.-]{1,20}:)?infNFe[\s>]/.test(t)) {
+    return tiraElementos(tiraEntre(t, '<!--', '-->'),
+      /<(?:[\w.-]{1,20}:)?(imposto|Signature|infAdic|infNFeSupl|transp|pag|cobr|dest|enderEmit|autXML|infRespTec|entrega|retirada|infIntermed|exporta|compra)(?:\s[^<>]{0,2000})?>/g)
+      .replace(/>\s+</g, '><').trim();
+  }
+  if (/<[a-zA-Z!\/][^<>]*>/.test(t)) {
+    t = tiraElementos(tiraEntre(t, '<!--', '-->'), /<(script|style|head|noscript|svg|select|textarea)\b/gi, true)
+      .replace(/<([a-zA-Z][\w-]*)(\s[^<>]*)?>/g, (tag, nome, attrs) => {
+        const c = attrs && /\sclass\s*=\s*"([^"]*)"/i.exec(attrs);
+        return '<' + nome + (c ? ' class="' + c[1] + '"' : '') + '>';
+      });
+  }
+  return t.replace(/\r\n?/g, '\n').replace(/[ \t ]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n').trim();
 }
 
 export function aplicarOp(est, op, quem) {
@@ -130,6 +207,8 @@ export function aplicarOp(est, op, quem) {
         reiniciar();
         if (rap) zerar();
         ativ('abriu', rap ? 'compra rápida' : '');
+        // Lista nova: abertura nova (marcaAbertura_ no servidor). "Trazer a lista do mês", acima, mantém a que havia.
+        s.abertura = { id: curto(op.id), por: quem || '', em: op.em || Date.now() };
       }
       s.aberta = true; s.modo = rap ? 'rapida' : 'completa';
       break;
@@ -162,19 +241,27 @@ export function aplicarOp(est, op, quem) {
         it.falta = d.falta === true && !pego;
       });
       s.aberta = true; s.modo = rap ? 'rapida' : 'completa';
+      // É a mesma lista de antes de fechar: a abertura continua (só nasce uma se não havia nenhuma).
+      if (!(est.abertura && est.abertura.id)) s.abertura = { id: curto(op.id), por: quem || '', em: op.em || Date.now() };
       ativ('reabriu');
       break;
     }
     case 'finalizar': {
       const pegos = s.itens.filter(i => i.pego && !i.falta && i.qtd > 0);
       if (!pegos.length) break;
+      const resumo = resumoDaCompra(s);
       const info = op.info || {};
       const soma = pegos.reduce((t, i) => t + (i.preco ? r2(num(i.qtd) * i.preco) : 0), 0);
       const total = info.total === '' || info.total == null ? soma : num(info.total);
       const mercado = celula(info.mercado, 60);
-      s.ultima = { data: /^\d{4}-\d{2}-\d{2}$/.test(String(info.data)) ? String(info.data) : hoje(), mercado, total: r2(total), itens: pegos.length, origem: 'app' };
+      s.ultima = {
+        data: /^\d{4}-\d{2}-\d{2}$/.test(String(info.data)) ? String(info.data) : hoje(), mercado, total: r2(total), itens: pegos.length, origem: 'app',
+        // Campos a mais (como no estado do servidor): id da compra, quem finalizou, quando, tipo e o resumo.
+        id: String(op.compra == null ? '' : op.compra).replace(/[^0-9a-zA-Z]/g, '').slice(0, 16), por: quem || '', em: op.em || Date.now(),
+        tipo: est.modo === 'rapida' ? 'rapida' : 'mes', resumo,
+      };
       if (mercado && (s.mercados || []).indexOf(mercado) < 0) s.mercados = (s.mercados || []).concat([mercado]);
-      reiniciar(); s.aberta = false; s.modo = 'completa'; ativ('finalizou', mercado);
+      reiniciar(); s.aberta = false; s.modo = 'completa'; s.abertura = null; ativ('finalizou', mercado);
       break;
     }
     case 'excluirCompra': break;   // só muda o histórico, que é lido do servidor

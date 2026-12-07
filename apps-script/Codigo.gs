@@ -25,7 +25,10 @@ let QUEM_API = '';                                           // nome de quem cha
 const ABA_COMPRAS = 'Compras';
 // 'tipo' = 'mes' | 'rapida' (vazio nas compras antigas: o app decide pelo tamanho da compra).
 // 'hist' = true no cupom antigo que entrou "só no histórico" (não vira a "última compra" da tela inicial).
-const CAB_COMPRAS = ['id', 'data', 'mercado', 'total', 'itens', 'por', 'origem', 'chave', 'criadoEm', 'tipo', 'hist'];
+// 'resumo' = JSON pequeno com o resumo da compra na hora de finalizar (ver resumoMem_). Entrou depois, no fim: a
+// aba que ainda não tem a coluna ganha a coluna e o título na primeira compra gravada (anexaCompra_).
+const CAB_COMPRAS = ['id', 'data', 'mercado', 'total', 'itens', 'por', 'origem', 'chave', 'criadoEm', 'tipo', 'hist', 'resumo'];
+const C_RESUMO = CAB_COMPRAS.length - 1;
 const ABA_CI = 'CompraItens';
 // 'orig' = nome do produto como veio no cupom (traz o tamanho da embalagem e deixa religar o que ficou "só no histórico").
 const CAB_CI = ['compraId', 'data', 'itemId', 'nome', 'secao', 'qtd', 'un', 'unit', 'total', 'orig'];
@@ -177,7 +180,7 @@ function conta_(chave, seg) {
 // ---------- Cabeçalho da casa (Property 'cab') ----------
 // Um JSON pequeno com tudo o que o poll precisa: k (segredo), v (versão), hv (versão do histórico), esq e esqApi
 // (esquemas), lista, modo, rap (compras rápidas), sec (ordem das seções), pes (pessoas), nome, visto (dia da última
-// escrita), em (criação) e trocas ({d, n}: trocas de chave do dia).
+// escrita), em (criação), trocas ({d, n}: trocas de chave do dia) e ab ({i, q, em}: a abertura da lista, ver abertura_).
 // Só é gravado dentro da trava de casa (comTravaCasa_). Fora dela é lido do cache ('H:<id>', 60 s).
 const CAMPOS_CAB = {
   chaveApi: 'k', versao: 'v', histV: 'hv', esquema: 'esq', esquemaApi: 'esqApi', lista: 'lista', listaModo: 'modo',
@@ -479,10 +482,14 @@ function historico_() {
   // A versão é lida ANTES dos dados: se o outro celular mudar o histórico no meio da leitura, a resposta sai com a
   // versão antiga e o app busca de novo (o contrário deixaria a cópia velha marcada como em dia).
   const hv = Number((cab_() || {}).hv || 0);
-  const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(r => r[0]).map(r => ({
-    id: String(r[0]), data: dataTxt_(r[1]), mercado: String(r[2] || ''), total: num_(r[3]),
-    itens: num_(r[4]), por: r[5] || '', origem: r[6] || 'app',
-  }));
+  const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(r => r[0]).map(r => {
+    const c = {
+      id: String(r[0]), data: dataTxt_(r[1]), mercado: String(r[2] || ''), total: num_(r[3]),
+      itens: num_(r[4]), por: r[5] || '', origem: r[6] || 'app',
+    };
+    const res = resumoDaLinha_(r); if (res) c.resumo = res;   // campo opcional (o app em cache ignora)
+    return c;
+  });
   const itens = linhas_(ABA_CI, CAB_CI.length).filter(r => r[0]).map(r => {
     const x = {
       c: String(r[0]), d: dataTxt_(r[1]), i: String(r[2] || ''), n: String(r[3]), s: r[4] || 'Outros',
@@ -583,18 +590,36 @@ function baixarNota_(url) {
   url = String(url || '').trim();
   const ruim = erroDoLink_(url);
   if (ruim) throw new Error(ruim);
-  let txt;
+  // Cada falha leva o 'motivo' (vai na resposta de lerCupom, para o app oferecer "Importar arquivo da nota"):
+  //   'fora' = a SEFAZ não respondeu ou respondeu outra coisa; 'bloqueio' = o site pediu "não sou um robô" (ou recusou o
+  //   acesso); 'contingencia' / 'ausente' = a SEFAZ respondeu, mas ainda não tem a nota.
+  const falha = (motivo, msg) => { const e = new Error(msg); e.motivo = motivo; return e; };
+  let txt; let cod = 200;
   try {
-    txt = UrlFetchApp.fetch(urlSegura_(url), { muteHttpExceptions: true, followRedirects: true }).getContentText('UTF-8');
-  } catch (e) { throw new Error('Não consegui falar com a SEFAZ agora. Guarde o cupom e tente mais tarde.'); }
-  if (txt.indexOf('<nfeProc') < 0) throw new Error('A SEFAZ não devolveu o cupom. Guarde e tente mais tarde.');
-  const doc = XmlService.parse(txt);
+    const resp = UrlFetchApp.fetch(urlSegura_(url), { muteHttpExceptions: true, followRedirects: true });
+    try { cod = Number(resp.getResponseCode()) || 200; } catch (e2) {}
+    txt = String(resp.getContentText('UTF-8') || '');
+  } catch (e) { throw falha('fora', 'A SEFAZ não respondeu agora. Guarde o cupom e tente mais tarde, ou baixe a nota no site da SEFAZ e toque em "Importar arquivo da nota".'); }
+  if (txt.indexOf('<nfeProc') < 0) {
+    if (cod === 403 || cod === 429 || /captcha|n[ãa]o\s+sou\s+(?:um\s+)?rob[ôo]|robot/i.test(txt.slice(0, 200000))) {
+      throw falha('bloqueio', 'A SEFAZ bloqueou a consulta automática (o site pediu para provar que não é um robô). Baixe a nota no site da SEFAZ e toque em "Importar arquivo da nota".');
+    }
+    throw falha('fora', 'A SEFAZ não devolveu o cupom agora. Guarde e tente mais tarde, ou baixe a nota no site da SEFAZ e toque em "Importar arquivo da nota".');
+  }
+  let doc;
+  try { doc = XmlService.parse(txt); }
+  catch (e) { throw falha('fora', 'A SEFAZ devolveu o cupom com defeito. Tente mais tarde, ou baixe a nota no site da SEFAZ e toque em "Importar arquivo da nota".'); }
   const ns = XmlService.getNamespace('http://www.portalfiscal.inf.br/nfe');
   const raiz = doc.getRootElement();
   const nfe = raiz.getChild('NFe', ns);
   if (!nfe) {
     const err = raiz.getChildText('erro', ns);
-    const e = new Error('A SEFAZ ainda não tem esse cupom' + (err ? ' (código ' + err + ')' : '') + '. Costuma aparecer em algumas horas, às vezes no dia seguinte. Guarde o cupom que o app tenta de novo.');
+    // Nota em contingência (o mercado emitiu sem conexão com a SEFAZ): a chave diz, e é o caso que mais demora.
+    const cont = contingencia_(chaveDaUrl_(url));
+    const e = falha(cont ? 'contingencia' : 'ausente', (cont
+      ? 'Esse cupom saiu em contingência: o mercado estava sem conexão com a SEFAZ e ainda não mandou a nota' + (err ? ' (código ' + err + ')' : '') + '. Pode levar até o dia seguinte.'
+      : 'A SEFAZ ainda não tem esse cupom' + (err ? ' (código ' + err + ')' : '') + '. Costuma aparecer em algumas horas, às vezes no dia seguinte.')
+      + ' Guarde o cupom que o app tenta de novo. Se a nota já aparece no site da SEFAZ, baixe e toque em "Importar arquivo da nota".');
     e.pendente = true; throw e;
   }
   const inf = nfe.getChild('infNFe', ns);
@@ -658,7 +683,8 @@ function nomeBonito_(nome) {
 }
 
 function unidadeCupom_(un) {
-  un = String(un || '').toUpperCase();
+  // Alguns mercados mandam a unidade com número colado ("KG0001", "UN0001"): vale só a parte em letras.
+  un = String(un || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (un === 'KG') return 'kg'; if (un === 'G' || un === 'GR') return 'g';
   if (un === 'L' || un === 'LT') return 'L'; if (un === 'ML') return 'ml';
   if (un === 'PCT' || un === 'PC') return 'pct'; if (un === 'CX') return 'cx'; if (un === 'DZ') return 'dz';
@@ -681,16 +707,30 @@ function lerCupom_(url) {
   catch (e) {
     // Cupom de meses atrás que a SEFAZ não devolve: não adianta guardar "para tentar depois" (erro 'velho').
     if (!erroDoLink_(url) && chaveVelha_(chaveDaUrl_(url))) {
-      const v = new Error(e.pendente ? 'A SEFAZ não devolveu esse cupom. Ele é de meses atrás e pode não estar mais disponível para consulta.'
-        : 'Não consegui buscar esse cupom na SEFAZ agora. Ele é de meses atrás, então o app não guarda para depois: tente ler de novo mais tarde.');
-      v.velho = true; throw v;
+      const v = new Error((e.pendente ? 'A SEFAZ não devolveu esse cupom. Ele é de meses atrás e pode não estar mais disponível para consulta.'
+        : e.motivo === 'bloqueio' ? 'A SEFAZ bloqueou a consulta automática desse cupom. Ele é de meses atrás, então o app não guarda para depois.'
+          : 'Não consegui buscar esse cupom na SEFAZ agora. Ele é de meses atrás, então o app não guarda para depois: tente ler de novo mais tarde.')
+        + ' Se você tem o arquivo da nota, toque em "Importar arquivo da nota".');
+      v.velho = true; v.motivo = e.motivo || 'fora'; throw v;
     }
     if (e.pendente) guardarCupom_(url);
     throw e;
   }
+  return cruzaNota_(nota, url);
+}
+
+// Com a nota lida (da SEFAZ ou de um arquivo): confere a data, procura duplicata e compra a substituir, e cruza os
+// produtos com a lista. Não grava nada. 'url' = o link do QR ('' na nota que veio de arquivo).
+function cruzaNota_(nota, url) {
+  // Nota com mais produtos que o teto (MAX_NOTA_LINHAS): ficam os primeiros, e 'cortados' (campo opcional, que o app
+  // em cache ignora) diz quantos ficaram de fora, para a conferência avisar. O total continua sendo o da nota inteira.
+  // Vale para a nota lida de arquivo (que já chega contada) e para a que veio da consulta pelo QR.
+  let cortados = Math.max(0, Math.floor(Number(nota.cortados) || 0));
+  if (nota.linhas.length > MAX_NOTA_LINHAS) { cortados += nota.linhas.length - MAX_NOTA_LINHAS; nota.linhas = nota.linhas.slice(0, MAX_NOTA_LINHAS); }
+  if (cortados > 0) nota.cortados = cortados; else delete nota.cortados;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(nota.data) || nota.data > hoje_()) nota.data = hoje_();
   const compras = linhas_(ABA_COMPRAS, CAB_COMPRAS.length);
-  nota.jaImportado = compras.some(r => r[7] && String(r[7]) === nota.chave);
+  nota.jaImportado = !!nota.chave && compras.some(r => r[7] && String(r[7]) === nota.chave);
   // Campos opcionais (o app em cache ignora). 'antiga': cupom de mais de 3 dias, que entra só no histórico
   // (ver confirmarCupom_; calculado mais abaixo, depois de cruzar os produtos com a lista).
   // 'tipo': palpite de compra do mês ou rápida. 'parecida': já existe um cupom desse dia com o mesmo valor.
@@ -736,6 +776,214 @@ function lerCupom_(url) {
   return nota;
 }
 
+// ---------- Nota importada de arquivo (XML da NFC-e/NF-e, página salva ou texto colado) ----------
+// A pessoa baixa a nota no site da SEFAZ e o app manda o conteúdo (ação 'lerNota'). Tudo aqui trata o conteúdo como
+// texto qualquer, vindo de fora: nada é executado nem buscado, o XML não passa pelo XmlService (nenhuma entidade
+// externa é resolvida; arquivo com DOCTYPE ou ENTITY é recusado) e todo campo tem tamanho máximo. O que sai daqui
+// ainda passa pelos filtros de confirmarCupom_ antes de chegar à planilha.
+const MAX_NOTA_LETRAS = 190000;   // o pedido inteiro tem teto de 200.000 (doPost): o app enxuga o arquivo antes de mandar
+const MAX_NOTA_LINHAS = 300;      // produtos lidos de uma nota
+const MAX_NOTAS_HORA = 60;        // leituras de arquivo por hora, por casa
+
+function erroNota_(msg) { const e = new Error(msg); e.nota = true; return e; }
+const MSG_NOTA_SEM_ITENS = 'Não achei os produtos nesse arquivo. Baixe a nota no site da SEFAZ (arquivo XML), ou copie a página inteira da nota e cole aqui.';
+
+// Número de nota: "27.9000" (XML), "27,90" ou "1.234,56" (página). Nunca negativo nem absurdo.
+function numNota_(v) {
+  let s = String(v == null ? '' : v).replace(/[^\d.,]/g, '').slice(0, 20);
+  if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(/,/, '.').replace(/,/g, '');
+  else if ((s.match(/\./g) || []).length > 1) s = s.replace(/\./g, '');
+  const n = Number(s);
+  return isFinite(n) && n > 0 && n < 1e7 ? n : 0;
+}
+
+// Só as entidades de texto mais comuns e as numéricas. Uma passada só: "&amp;lt;" vira "&lt;", e para aí.
+const ENT_NOTA = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ordm: 'º', ordf: 'ª', aacute: 'á', agrave: 'à', acirc: 'â',
+  atilde: 'ã', ccedil: 'ç', eacute: 'é', ecirc: 'ê', iacute: 'í', oacute: 'ó', ocirc: 'ô', otilde: 'õ', uacute: 'ú', uuml: 'ü',
+};
+function semEnt_(s) {
+  return String(s).replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (t, e) => {
+    if (e.charAt(0) === '#') {
+      const c = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return c > 31 && c < 0x110000 && !(c >= 0xd800 && c <= 0xdfff) ? String.fromCodePoint(c) : ' ';
+    }
+    if (Object.prototype.hasOwnProperty.call(ENT_NOTA, e)) return ENT_NOTA[e];
+    const k = e.toLowerCase();
+    return k.length > 4 && e.charAt(0) !== k.charAt(0) && Object.prototype.hasOwnProperty.call(ENT_NOTA, k) ? ENT_NOTA[k].toUpperCase() : t;
+  });
+}
+function limpoNota_(s, max) { return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim(); }
+
+// Os leitores abaixo andam pelo texto uma vez só, do começo ao fim (nada de busca que recomeça a cada "<"): um
+// arquivo montado para dar trabalho custa o mesmo que uma nota de verdade do mesmo tamanho.
+
+// Troca cada trecho que vai de 'ini' até 'fim' (textos fixos, em minúsculas) por fn(miolo). Trecho que abre e não
+// fecha fica como está. semCaixa: acha <SCRIPT> como <script>.
+function trocaEntre_(txt, ini, fim, fn, semCaixa) {
+  const base = semCaixa ? txt.replace(/[A-Z]/g, c => c.toLowerCase()) : txt;   // mesma posição de cada letra
+  let p = base.indexOf(ini); if (p < 0) return txt;
+  let out = ''; let de = 0;
+  while (p >= 0) {
+    const f = base.indexOf(fim, p + ini.length); if (f < 0) break;
+    out += txt.slice(de, p) + fn(txt.slice(p + ini.length, f));
+    de = f + fim.length; p = base.indexOf(ini, de);
+  }
+  return out + txt.slice(de);
+}
+
+// A primeira tag <nome> a partir da posição 'de' (com ou sem prefixo, como <nfe:xProd>): {c: conteúdo, fim: posição
+// logo depois do fechamento}, ou null se não há (ou se abre e não fecha).
+function tagXmlEm_(txt, nome, de) {
+  const ra = new RegExp('<(?:[\\w.-]{1,20}:)?' + nome + '(?:\\s[^<>]{0,300})?>', 'g'); ra.lastIndex = de || 0;
+  if (!ra.exec(txt)) return null;
+  const rf = new RegExp('</(?:[\\w.-]{1,20}:)?' + nome + '\\s{0,20}>', 'g'); rf.lastIndex = ra.lastIndex;
+  const f = rf.exec(txt);
+  return f ? { c: txt.slice(ra.lastIndex, f.index), fim: rf.lastIndex } : null;
+}
+function tagXml_(txt, nome) { const r = tagXmlEm_(txt, nome, 0); return r ? r.c : ''; }
+function textoXml_(txt, nome, max) { return limpoNota_(semEnt_(tagXml_(txt, nome).slice(0, 600).replace(/<[^<>]*>/g, ' ')), max); }
+
+// Dígito verificador da chave de 44 dígitos (módulo 11, pesos de 2 a 9 da direita para a esquerda).
+function chaveConfere_(ch) {
+  if (!/^\d{44}$/.test(ch)) return false;
+  let soma = 0; let peso = 2;
+  for (let i = 42; i >= 0; i--) { soma += Number(ch.charAt(i)) * peso; peso = peso === 9 ? 2 : peso + 1; }
+  const dv = 11 - (soma % 11);
+  return Number(ch.charAt(43)) === (dv >= 10 ? 0 : dv);
+}
+
+// XML da NFC-e ou da NF-e: <nfeProc> com <NFe> dentro, ou só o <NFe>. Lê por tags, sem montar árvore.
+function lerXmlNota_(txt) {
+  if (/<!DOCTYPE|<!ENTITY/i.test(txt)) throw erroNota_('Esse arquivo não é a nota da SEFAZ. Baixe a nota de novo (arquivo XML).');
+  txt = trocaEntre_(trocaEntre_(txt, '<!--', '-->', () => ''), '<?', '?>', () => '');
+  txt = trocaEntre_(txt, '<![cdata[', ']]>', c => c.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), true);
+  const inf = tagXml_(txt, 'infNFe');
+  if (!inf) throw erroNota_(MSG_NOTA_SEM_ITENS);
+  const linhas = [];
+  let m; let pos = 0; let voltas = 0; let fora = 0;
+  while (voltas++ < 40 * MAX_NOTA_LINHAS && (m = tagXmlEm_(inf, 'det', pos))) {
+    pos = m.fim;
+    const p = tagXml_(m.c, 'prod') || m.c;
+    const nome = textoXml_(p, 'xProd', 120); if (!nome) continue;
+    if (linhas.length >= MAX_NOTA_LINHAS) { fora++; continue; }   // passou do teto: só conta, para avisar
+    const qtd = numNota_(textoXml_(p, 'qCom', 20)) || 1;
+    let total = numNota_(textoXml_(p, 'vProd', 20)); let unit = numNota_(textoXml_(p, 'vUnCom', 20));
+    if (!unit && total) unit = Math.round(total / qtd * 10000) / 10000;
+    if (!total && unit) total = Math.round(qtd * unit * 100) / 100;
+    linhas.push({ nomeCupom: nome, qtd: qtd, un: textoXml_(p, 'uCom', 6).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^([A-Z]+)\d+$/, '$1'), unit: unit, total: total });
+  }
+  const mi = /<(?:[\w.-]{1,20}:)?infNFe\s[^<>]{0,300}?\bId\s{0,5}=\s{0,5}["']\s{0,5}(?:NFe)?(\d{44})\s{0,5}["']/.exec(txt);
+  const ch = textoXml_(txt, 'chNFe', 60).replace(/\D/g, '');
+  const emit = tagXml_(inf, 'emit'); const ide = tagXml_(inf, 'ide');
+  const soma = linhas.reduce((t, l) => t + l.total, 0);
+  return {
+    chave: mi ? mi[1] : (ch.length === 44 ? ch : ''),
+    mercado: nomeBonito_(textoXml_(emit, 'xFant', 80) || textoXml_(emit, 'xNome', 80)).slice(0, 60),
+    data: (textoXml_(ide, 'dhEmi', 40) || textoXml_(ide, 'dEmi', 40)).slice(0, 10),
+    total: numNota_(textoXml_(tagXml_(tagXml_(inf, 'total'), 'ICMSTot'), 'vNF', 20)) || Math.round(soma * 100) / 100,
+    linhas: juntaRepetidos_(linhas), cortados: fora,
+  };
+}
+
+// Página de consulta da nota (salva em HTML) ou o texto dela copiado e colado. Dois desenhos conhecidos:
+//   A) cada produto com os rótulos "Qtde.: 1 UN: UN Vl. Unit.: 27,90 Vl. Total 27,90" (o nome vem antes);
+//   B) tabela, uma linha por produto: "[código] NOME 1,000 UN 27,90 27,90" (só entra a linha em que a conta fecha).
+function lerPaginaNota_(txt) {
+  let mercado = '';
+  if (/<[a-zA-Z!\/][^<>]*>/.test(txt)) {
+    const mt = /class\s{0,5}=\s{0,5}["'][^"'<>]{0,200}\btxtTopo\b[^"'<>]{0,200}["'][^<>]{0,300}>([^<]{2,160})</i.exec(txt);
+    if (mt) mercado = limpoNota_(semEnt_(mt[1]), 80);
+    txt = trocaEntre_(txt, '<!--', '-->', () => ' ');
+    txt = trocaEntre_(trocaEntre_(txt, '<script', '</script>', () => ' ', true), '<style', '</style>', () => ' ', true);
+    txt = semEnt_(txt
+      .replace(/<(?:br|\/tr|\/p|\/div|\/li|\/h[1-6]|\/table|\/ul|\/ol|\/section|\/label|\/legend|\/fieldset|\/dt|\/dd|\/title)\b[^<>]*>/gi, '\n')
+      .replace(/<\/t[dh]\s{0,5}>/gi, '\t')
+      .replace(/<[^<>]*>/g, ' '));
+  }
+  txt = txt.replace(/\r\n?/g, '\n').replace(/[  -​ ﻿]/g, ' ').replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n');
+  const rotulos = txt.split('\n').filter(String);
+
+  const linhas = [];
+  // Desenho A.
+  const reA = /Qtde\.? ?:?\s*([\d.,]{1,12})\s*UN\.? ?:?\s*([A-Za-z]{1,6})\s*Vl\.? ?Unit\.? ?:?\s*(?:R\$ ?)?([\d.,]{1,14})(?:\s*Vl\.? ?Total ?:?\s*(?:R\$ ?)?([\d.,]{1,14}))?/gi;
+  let m; let fim = 0; let fora = 0;
+  while ((m = reA.exec(txt))) {
+    if (linhas.length >= MAX_NOTA_LINHAS) { fora++; continue; }   // passou do teto: só conta, para avisar
+    // O "(Código: 123)" pode vir quebrado em linhas dentro do <span> da página; e linha sem letra nem número (um ")"
+    // solto) nunca é o nome do produto.
+    const antes = txt.slice(Math.max(fim, m.index - 400), m.index).replace(/\(\s*C[óo]d(?:igo)?\.?\s{0,5}:?[^()]{0,60}\)/gi, '\n').split('\n').map(s => s.trim()).filter(s => /[A-Za-zÀ-ú0-9]/.test(s));
+    fim = reA.lastIndex;
+    const nome = limpoNota_(antes[antes.length - 1], 120); if (!nome) continue;
+    const qtd = numNota_(m[1]) || 1; const unit = numNota_(m[3]);
+    linhas.push({ nomeCupom: nome, qtd: qtd, un: m[2].toUpperCase(), unit: unit, total: (m[4] ? numNota_(m[4]) : 0) || Math.round(qtd * unit * 100) / 100 });
+  }
+  // Desenho B.
+  if (!linhas.length) {
+    const reB = /^(?:\d{1,3} )?(?:\d{1,14} )?(.{2,120}?) (\d{1,5}(?:[.,]\d{1,4})?) ?([A-Za-z]{1,4}) (?:[xX] )?(?:R\$ ?)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,4})?|\d{1,7}(?:[.,]\d{1,4})?) (?:R\$ ?)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,7}(?:[.,]\d{1,2})?)$/;
+    for (let i = 0; i < rotulos.length; i++) {
+      const l = rotulos[i].trim(); if (l.length > 300) continue;
+      const b = reB.exec(l); if (!b) continue;
+      const qtd = numNota_(b[2]); const unit = numNota_(b[4]); const total = numNota_(b[5]);
+      if (!qtd || !unit || !total || Math.abs(qtd * unit - total) > Math.max(0.03, 0.02 * total)) continue;
+      const nome = limpoNota_(b[1], 120); if (!/[A-Za-zÀ-ú]{2}/.test(nome)) continue;
+      if (linhas.length >= MAX_NOTA_LINHAS) { fora++; continue; }
+      linhas.push({ nomeCupom: nome, qtd: qtd, un: b[3].toUpperCase(), unit: unit, total: total });
+    }
+  }
+  if (!linhas.length) throw erroNota_(MSG_NOTA_SEM_ITENS);
+
+  // Mercado: o topo da página conhecida; senão um rótulo de nome; senão a linha logo acima do CNPJ.
+  if (!mercado) {
+    const mr = /(?:Raz[ãa]o Social|Nome Fantasia|Nome ?\/ ?Raz[ãa]o Social|Emitente) ?:\s*([^\n]{2,80})/i.exec(txt);
+    if (mr) mercado = mr[1];
+    else {
+      const generico = /DOCUMENTO AUXILIAR|NOTA FISCAL|CONSUMIDOR|DANFE|SEFAZ|SECRETARIA|FAZENDA|CONSULTA|GOVERNO/i;
+      const k = rotulos.findIndex(l => /CNPJ/i.test(l));
+      if (k >= 0) {
+        const mesma = rotulos[k].split(/CNPJ/i)[0].replace(/[-–:|]\s*$/, '').trim();
+        if (/[A-Za-zÀ-ú]{3}/.test(mesma) && !generico.test(mesma)) mercado = mesma;
+        for (let j = k - 1; !mercado && j >= 0 && j >= k - 3; j--) if (/[A-Za-zÀ-ú]{3}/.test(rotulos[j]) && !generico.test(rotulos[j])) mercado = rotulos[j];
+      }
+    }
+  }
+  const md = /Emiss[ãa]o ?:?\s*(\d{2})\/(\d{2})\/(20\d{2})/i.exec(txt) || /(?:^|[^\d\/])(\d{2})\/(\d{2})\/(20\d{2})(?!\d)/.exec(txt);
+  const data = md && Number(md[1]) >= 1 && Number(md[1]) <= 31 && Number(md[2]) >= 1 && Number(md[2]) <= 12 ? md[3] + '-' + md[2] + '-' + md[1] : '';
+  const mv = /Valor a pagar ?(?:R\$)? ?:?\s*(?:R\$ ?)?([\d.,]{1,14})/i.exec(txt) || /Valor total ?(?:da nota)? ?(?:R\$)? ?:?\s*(?:R\$ ?)?([\d.,]{1,14})/i.exec(txt);
+  const soma = linhas.reduce((t, l) => t + l.total, 0);
+  // Chave: a do link do QR, se a página o traz; senão, 44 dígitos (juntos ou em grupos) cujo dígito verificador confere.
+  let chave = '';
+  const mu = /[?&]p=(\d{44})(?!\d)/.exec(txt);
+  if (mu && chaveConfere_(mu[1])) chave = mu[1];
+  if (!chave) {
+    const rc = /\d(?:[ .\-]?\d){43}/g; let c; let n = 0;
+    while (!chave && (c = rc.exec(txt)) && n++ < 200) {
+      const d = c[0].replace(/\D/g, '');
+      if (chaveConfere_(d)) chave = d; else rc.lastIndex = c.index + 1;
+    }
+  }
+  return {
+    chave: chave, mercado: nomeBonito_(limpoNota_(mercado, 80)).slice(0, 60), data: data,
+    total: (mv ? numNota_(mv[1]) : 0) || Math.round(soma * 100) / 100, linhas: juntaRepetidos_(linhas), cortados: fora,
+  };
+}
+
+// lerNota: o mesmo resultado de lerCupom_, a partir do conteúdo que o app mandou. A nota sai com url '' e
+// origem 'arquivo'; o resto do caminho (conferir e confirmarCupom) é o de sempre.
+function lerNota_(conteudo) {
+  prepara_();
+  let txt = String(conteudo == null ? '' : conteudo).replace(/^﻿/, '');
+  if (txt.length > MAX_NOTA_LETRAS) throw erroNota_('Esse arquivo é grande demais para o app. Baixe só a nota (arquivo XML) e tente de novo.');
+  if (!txt.trim()) throw erroNota_('Escolha o arquivo da nota ou cole o texto dela.');
+  if (conta_(ck_('nota:' + Math.floor(Date.now() / 3600000)), 3900) > MAX_NOTAS_HORA) throw erroNota_('Muitas notas lidas agora. Tente daqui a uma hora.');
+  txt = txt.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ');
+  const nota = /<(?:[\w.-]{1,20}:)?infNFe[\s>]/.test(txt) ? lerXmlNota_(txt) : lerPaginaNota_(txt);
+  if (!nota.linhas.length) throw erroNota_(MSG_NOTA_SEM_ITENS);
+  const pronta = cruzaNota_(nota, '');
+  pronta.origem = 'arquivo';   // campo a mais: a nota não veio da consulta pelo QR
+  return pronta;
+}
+
 // Cupom de mais de 3 dias é "antigo".
 function antiga_(data) { return diasEntre_(data, hoje_()) > 3; }
 
@@ -753,6 +1001,9 @@ function cupomDaCompraAberta_(data, noCupom) {
   if (!dias.length) return false;
   return diasEntre_(data, dias[0]) <= 1 && diasEntre_(dias[dias.length - 1], data) <= 1;
 }
+
+// O 35º dígito da chave é a forma de emissão: 9 = contingência (a nota foi emitida sem conexão com a SEFAZ).
+function contingencia_(ch) { return /^\d{44}$/.test(String(ch || '')) && String(ch).charAt(34) === '9'; }
 
 // A chave de 44 dígitos traz o ano e o mês da nota (posições 3 a 6: AAMM). Velha = de pelo menos 2 meses atrás.
 function chaveVelha_(ch) {
@@ -802,7 +1053,7 @@ function anexaCI_(ci) {
 function confirmarCupom_(nota, decisoes, opc) {
   opc = opc && typeof opc === 'object' ? opc : {}; nota = nota && typeof nota === 'object' ? nota : {};
   // Nada do que vem do aparelho chega à planilha sem passar por num_, celula_, lista fechada ou regex.
-  decisoes = (Array.isArray(decisoes) ? decisoes : []).filter(d => d && typeof d === 'object').slice(0, 150);
+  decisoes = (Array.isArray(decisoes) ? decisoes : []).filter(d => d && typeof d === 'object').slice(0, MAX_NOTA_LINHAS);   // o mesmo teto de quem lê a nota
   const mercado = celula_(nota.mercado, 60); const totalNota = num_(nota.total);
   const chave = /^\d{44}$/.test(String(nota.chave || '')) ? String(nota.chave) : '';
   const substId = idLimpo_(opc.substituirId);
@@ -831,6 +1082,8 @@ function confirmarCupom_(nota, decisoes, opc) {
     const ult = ultimaCompra_(compras);
     const eraUltima = !!(subst && ult && String(ult[0]) === String(subst[0]));
     const tipoSubst = subst ? tipoDaLinha_(subst, rapidas) : '';
+    // O resumo da compra substituída (o que faltou, o que ficou sem pegar) segue com a compra do cupom: é a mesma ida ao mercado.
+    let resumo = subst && resumoDaLinha_(subst) ? String(subst[C_RESUMO]) : '';
     if (substId) excluirCompra_(substId);
     const ap = aba_(ABA_APELIDOS); const apMap = apelidos_();
     const cid = novoId_();
@@ -874,7 +1127,7 @@ function confirmarCupom_(nota, decisoes, opc) {
     });
     const nCostume = t.linhas.filter(r => temId_(r) && num_(r[I.padrao]) > 0).length;
     const palpite = n => (n >= Math.max(8, 0.4 * nCostume) ? 'mes' : 'rapida');   // a mesma conta de palpiteTipo_
-    if (encerra) reiniciaMem_(t);
+    if (encerra) { resumo = JSON.stringify(resumoMem_(t)); reiniciaMem_(t); }
     gravaTabela_(t);
     if (apNovos.length) {
       const l = ap.getLastRow() + 1; garanteLinhas_(ap, l + apNovos.length - 1);
@@ -886,12 +1139,12 @@ function confirmarCupom_(nota, decisoes, opc) {
     const tipo = (opc.tipo === 'mes' || opc.tipo === 'rapida') ? opc.tipo
       : substId ? (tipoSubst || 'mes')
         : soHist ? palpite(ci.length) : rap ? 'rapida' : encerra ? 'mes' : palpite(ci.length);
-    anexaCompra_([cid, data, mercado, totalNota, ci.length, QUEM_API, 'cupom', chave, new Date(), tipo, soHist && !eraUltima ? true : '']);
+    anexaCompra_([cid, data, mercado, totalNota, ci.length, QUEM_API, 'cupom', chave, new Date(), tipo, soHist && !eraUltima ? true : '', resumo]);
     if (tipo === 'rapida' && substId) anotaCompraRapida_(cid);
     podaHist_(cid);
     if (CASA.id !== '0') conta_(kCup, 3900);
-    removerPendente_(url);
-    if (encerra) fecharLista_();
+    removerPendente_(url, chave);   // também o cupom guardado com esta chave, quando a nota veio de arquivo
+    if (encerra) { fecharLista_(); mudaCab_('ab', null); }
     bumpHist_();
     // Cupom antigo (só histórico) não é "finalizou a compra": o outro celular vê "guardou um cupom antigo".
     atividade_([{ q: QUEM_API, t: soHist ? 'importou' : 'finalizou', n: mercado.slice(0, 40), em: Date.now() }]);
@@ -951,10 +1204,10 @@ function guardarCupom_(url) {
   if (chaveVelha_(ch)) throw new Error('Esse cupom é de meses atrás: o app não guarda para depois. Tente ler de novo.');
   comTravaCasa_(() => { if (juntaPendente_(url, ch)) bump_(); }, 15000);
 }
-function removerPendente_(url) {
-  if (!url) return;
-  const ch = chaveDaUrl_(url);
-  const antes = pendentes_(); const l = antes.filter(p => p.url !== url && !(ch && p.chave === ch));
+function removerPendente_(url, chave) {
+  const ch = (url ? chaveDaUrl_(url) : '') || String(chave || '');
+  if (!url && !ch) return;
+  const antes = pendentes_(); const l = antes.filter(p => !(url && p.url === url) && !(ch && p.chave === ch));
   if (l.length !== antes.length) props_().setProperty('pendentes', JSON.stringify(l));
 }
 
@@ -962,14 +1215,17 @@ function removerPendente_(url) {
 // API JSON
 // =====================================================================
 // O app manda POST com um JSON em texto:
-//   { k:'<chave>', quem:'<nome>', acao:'sync'|'ping'|'historico'|'lerCupom'|'confirmarCupom'|'verificarPendentes'|
+//   { k:'<chave>', quem:'<nome>', acao:'sync'|'ping'|'historico'|'lerCupom'|'lerNota'|'confirmarCupom'|'verificarPendentes'|
 //     'convidar'|'cancelarConvite'|'trocarChave', v:<versão que o app tem>, ops:[...] }
+// 'lerNota' {conteudo}: a nota que a pessoa baixou (XML) ou copiou do site da SEFAZ; devolve o mesmo que 'lerCupom'.
 // A chave diz a casa: '<id>.<segredo>' nas casas novas; só o segredo na casa do dono (os aparelhos antigos).
 // Sem chave só existem duas ações: 'criarCasa' {quem, nomeLista?, idem} e 'entrar' {quem, convite, idem, mesmo?}.
 // 'historico' devolve também 'tipos' ({idDaCompra: 'mes'|'rapida'}) e 'hv' (versão do histórico), que o app usa
 // para sugerir quantidades (app/js/sugestao.js). O estado do sync leva o mesmo 'hv'.
 // A resposta é sempre JSON: { ok:true, v, c:'<id da casa>', ... } ou
-//   { ok:false, codigo:'chave'|'erro'|'pendente'|'velho'|'convite'|'nome'|'limite'|'fechado', erro:'...' }.
+//   { ok:false, codigo:'chave'|'erro'|'pendente'|'velho'|'nota'|'convite'|'nome'|'limite'|'fechado', erro:'...' }.
+// As falhas de 'lerCupom' na SEFAZ levam também 'motivo' ('bloqueio'|'fora'|'contingencia'|'ausente') e importar:true
+// (o app oferece "Importar arquivo da nota"). O app em cache ignora os dois.
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
@@ -1023,7 +1279,9 @@ function anexaCompra_(linha) {
   const sc = aba_(ABA_COMPRAS); const l = sc.getLastRow() + 1;
   linha = linha.slice(); while (linha.length < CAB_COMPRAS.length) linha.push('');
   garanteLinhas_(sc, l); garanteColunas_(sc, CAB_COMPRAS.length);
-  [1, 3, 6, 8].forEach(c => sc.getRange(l, c).setNumberFormat('@'));
+  // Aba de antes da coluna 'resumo': o título entra agora (as linhas antigas ficam com a coluna vazia).
+  if (sc.getRange(1, CAB_COMPRAS.length).getValue() !== CAB_COMPRAS[C_RESUMO]) sc.getRange(1, 1, 1, CAB_COMPRAS.length).setValues([CAB_COMPRAS]);
+  [1, 3, 6, 8, C_RESUMO + 1].forEach(c => sc.getRange(l, c).setNumberFormat('@'));
   sc.getRange(l, 1, 1, CAB_COMPRAS.length).setValues([linha]);
 }
 
@@ -1087,9 +1345,19 @@ function apiCasa_(acao, req) {
     preparaApi_();
     try { return { ok: true, v: versao_(), nota: lerCupom_(String(req.url || '')) }; }
     catch (err) {
-      if (err && err.pendente) return { ok: false, codigo: 'pendente', erro: err.message, v: versao_() };
       // 'velho': cupom de meses atrás que a SEFAZ não devolveu. O app não oferece guardar para depois.
-      if (err && err.velho) return { ok: false, codigo: 'velho', erro: err.message, v: versao_() };
+      const codigo = err && err.pendente ? 'pendente' : err && err.velho ? 'velho' : '';
+      if (!codigo && !(err && err.motivo)) throw err;
+      // A consulta na SEFAZ falhou: 'motivo' diz por quê e 'importar' diz que vale oferecer o arquivo da nota.
+      return { ok: false, codigo: codigo || 'erro', erro: err.message, v: versao_(), motivo: String(err.motivo || 'fora'), importar: true };
+    }
+  }
+  // lerNota {conteudo}: lê a nota de um arquivo ou de um texto colado. Não vai à SEFAZ e não grava nada.
+  if (acao === 'lerNota') {
+    preparaApi_();
+    try { return { ok: true, v: versao_(), nota: lerNota_(req.conteudo) }; }
+    catch (err) {
+      if (err && err.nota) return { ok: false, codigo: 'nota', erro: err.message, v: versao_() };
       throw err;
     }
   }
@@ -1197,14 +1465,29 @@ function estadoApi_(linhas, pres, vFixo) {
   itens.sort((a, b) => a.ordem - b.ordem);
   const comp = linhas_(ABA_COMPRAS, CAB_COMPRAS.length).filter(temId_);
   const u = ultimaCompra_(comp);
+  const aberta = c.lista ? c.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego));
+  // Campos a mais na última compra (o app em cache ignora): id, quem finalizou, quando, tipo e o resumo (se houver).
+  let ultima = null;
+  if (u) {
+    ultima = {
+      data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] || 'app',
+      id: String(u[0]), por: String(u[5] || ''), em: u[8] instanceof Date ? u[8].getTime() : (Number(u[8]) || null),
+    };
+    const tp = tipoDaLinha_(u); if (tp) ultima.tipo = tp;
+    const res = resumoDaLinha_(u); if (res) ultima.resumo = res;
+  }
   return {
     // 'hv' = versão do histórico (ver bumpHist_). O app que recebe 'hv' sabe que este servidor entrega o tipo das compras.
     hv: Number(c.hv || 0),
     v: vFixo || Number(c.v || 0), itens: itens, secoes: secoesOrdem_(c.sec), unidades: UNIDADES, pistas: PISTAS,
-    aberta: c.lista ? c.lista !== 'fechada' : (!comp.length || itens.some(i => i.pego)),
+    aberta: aberta,
+    // 'abertura' = {id, por, em}: quem abriu a lista e um id que muda a cada lista aberta. Fica como está quando a
+    // lista é fechada sem finalizar (o "Desfazer" reabre a MESMA lista) e some ao finalizar. Só vale como "lista
+    // aberta por alguém" com aberta = true. null = não se sabe quem abriu (lista aberta antes desta versão).
+    abertura: abertura_(c),
     // 'rapida' = compra rápida (só o que foi posto nela; o resto fica com qtd 0).
     modo: c.modo === 'rapida' ? 'rapida' : 'completa',
-    ultima: u ? { data: dataTxt_(u[1]), mercado: String(u[2]), total: num_(u[3]), itens: num_(u[4]), origem: u[6] || 'app' } : null,
+    ultima: ultima,
     mercados: mercados_(comp), pendentes: lista_(p.getProperty('pendentes')),
     atividade: lista_(p.getProperty('atividade')), presenca: pres || presenca_(''),
     // De que casa é este estado (o id não é segredo) e o nome da lista.
@@ -1296,9 +1579,12 @@ function tiraPessoa_(nome) {
 
 // A pessoa trocou o próprio nome no app: o nome antigo dá lugar ao novo (chamar com a trava). Devolve true se mudou.
 function trocaPessoa_(era, quem) {
-  const x = pesDias_(cab_()); const i = x.pes.indexOf(era);
+  const c = cab_(); const x = pesDias_(c); const i = x.pes.indexOf(era);
   if (!era || !quem || era === quem || i < 0) return false;
-  if (x.pes.indexOf(quem) >= 0) return tiraPessoa_(era);
+  // A lista que a pessoa abriu com o nome antigo continua sendo dela ("Sua compra está aberta", e não "Fulano abriu").
+  const ab = c.ab;
+  if (ab && typeof ab === 'object' && ab.i && String(ab.q || '') === era) mudaCab_('ab', { i: ab.i, q: quem, em: ab.em });
+  if (x.pes.indexOf(quem) >= 0) { tiraPessoa_(era); return true; }
   x.pes[i] = quem; x.pd[i] = diaN_(); gravaPes_(x.pes, x.pd);
   try { cache_().remove(chavePres_(era)); } catch (e) {}
   return true;
@@ -1448,6 +1734,50 @@ function pegaRetrato_(c) {
 }
 function soltaRetrato_(c) { try { cache_().remove(chaveRetrato_(c)); } catch (e) {} }
 
+// ---------- Abertura da lista e resumo da compra ----------
+
+// A abertura da lista, como vai no estado: {id, por, em}, ou null. Campo 'ab' do cabeçalho: {i, q, em}.
+function abertura_(c) {
+  const a = c && c.ab;
+  return a && typeof a === 'object' && a.i ? { id: String(a.i), por: String(a.q || ''), em: Number(a.em) || 0 } : null;
+}
+// Lista nova aberta agora por 'quem' (chamar com a trava). O id é o começo do id da operação (curto_), o mesmo que o
+// aparelho calcula em app/js/ops.js: quem abriu sabe o id antes de o servidor responder.
+function marcaAbertura_(idOp, quem, agora) {
+  mudaCab_('ab', { i: curto_(idOp) || novoId_(), q: String(quem || ''), em: agora instanceof Date ? agora.getTime() : Date.now() });
+}
+
+// Resumo da compra em andamento, tirado na hora de finalizar (igual a resumoDaCompra em app/js/ops.js). Só conta o que
+// está na compra (quantidade > 0):
+//   pegos = quantos foram levados; comPreco = quantos desses têm preço (o total é a soma deles, se ninguém digitou outro);
+//   faltou = nomes do que foi marcado "não tinha"; semPegar = nomes do que ficou na lista sem pegar (no máximo
+//   MAX_RESUMO_NOMES nomes cada, na ordem da lista; nFaltou e nSemPegar são as contagens inteiras);
+//   quem = {nome: quantos pegou}.
+const MAX_RESUMO_NOMES = 20;
+function resumoMem_(t) {
+  const fal = []; const sem = []; const quem = {}; let pegos = 0; let comPreco = 0;
+  t.linhas.forEach(r => {
+    if (!temId_(r)) return;
+    const q = r[I.qtd] === '' ? num_(r[I.padrao]) : num_(r[I.qtd]); if (!(q > 0)) return;
+    const x = { n: String(r[I.nome]).slice(0, 40), o: num_(r[I.ordem]), i: String(r[I.id]) };
+    if (verdade_(r[I.falta])) fal.push(x);
+    else if (verdade_(r[I.pego])) {
+      pegos++;
+      if (r[I.preco] !== '' && r[I.preco] != null && num_(r[I.preco]) > 0) comPreco++;
+      const por = String(r[I.por] || ''); if (por) quem[por] = (quem[por] || 0) + 1;
+    } else sem.push(x);
+  });
+  const nomes = l => l.sort((a, b) => a.o - b.o || (a.i < b.i ? -1 : a.i > b.i ? 1 : 0)).slice(0, MAX_RESUMO_NOMES).map(x => x.n);
+  const q2 = {}; Object.keys(quem).sort((a, b) => quem[b] - quem[a] || (a < b ? -1 : 1)).slice(0, 10).forEach(n => { q2[n] = quem[n]; });
+  return { pegos: pegos, comPreco: comPreco, faltou: nomes(fal), nFaltou: fal.length, semPegar: nomes(sem), nSemPegar: sem.length, quem: q2 };
+}
+// O resumo gravado numa linha da aba Compras (ou null: compra de antes do resumo).
+function resumoDaLinha_(r) {
+  const v = r[C_RESUMO];
+  if (v === '' || v == null || String(v).charAt(0) !== '{') return null;
+  try { const o = JSON.parse(String(v)); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch (e) { return null; }
+}
+
 // A lista está aberta? Mesma conta de estadoApi_, com as linhas já lidas.
 function abertaMem_(t) {
   const v = props_().getProperty('lista');
@@ -1565,6 +1895,7 @@ function aplicaOp_(op, x) {
       }
       P.setProperty('lista', 'aberta');
       if (rap) P.setProperty('listaModo', 'rapida'); else P.deleteProperty('listaModo');
+      marcaAbertura_(op.id, x.quem, x.agora);   // lista nova: id novo ("trazer a lista do mês", acima, mantém o que havia)
       return;
     }
     // fecharLista guarda o retrato do que estava na planilha (ou que a lista já estava fechada), para o 'restaurar'.
@@ -1609,6 +1940,8 @@ function aplicaOp_(op, x) {
       });
       P.setProperty('lista', 'aberta');
       if (rap) P.setProperty('listaModo', 'rapida'); else P.deleteProperty('listaModo');
+      // É a mesma lista de antes de fechar: a abertura continua a que estava (só nasce uma se não havia nenhuma).
+      if (!abertura_(cab_())) marcaAbertura_(op.id, x.quem, x.agora);
       ativ('reabriu', '');
       return;
     }
@@ -1630,11 +1963,11 @@ function aplicaOp_(op, x) {
       const total = info.total === '' || info.total == null ? soma : num_(info.total);
       const mercado = celula_(info.mercado, 60);
       anexaCI_(ci);
-      anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes']);
+      anexaCompra_([cid, data, mercado, Math.round(total * 100) / 100, ci.length, x.quem, 'app', '', new Date(), modoRapida_() ? 'rapida' : 'mes', '', JSON.stringify(resumoMem_(t))]);
       if (modoRapida_()) anotaCompraRapida_(cid);
       podaHist_(cid);
       bumpHist_();
-      reiniciaMem_(t); fecharLista_();
+      reiniciaMem_(t); fecharLista_(); mudaCab_('ab', null);
       ativ('finalizou', mercado);
       return;
     }
@@ -1767,6 +2100,7 @@ function criaCasa_(idem, quem, nome, peloEditor) {
     CASA = casa_(id);
     montaCasa_();
     const cab = { k: segredo_(), v: 1, hv: 0, esq: '3', esqApi: ESQ_API, lista: 'aberta', modo: 'rapida', pes: quem ? [quem] : [], pd: quem ? [diaN_()] : [], nome: nome, visto: hoje_(), em: agora };
+    if (quem) cab.ab = { i: novoId_(), q: quem, em: agora };   // a primeira lista da casa: aberta por quem criou
     // A única escrita de cabeçalho fora da trava de casa: ninguém tem a chave ainda.
     st.setProperty(id + ':cab', JSON.stringify(cab));
     delete CABS[id];

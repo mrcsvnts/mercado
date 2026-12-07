@@ -1,12 +1,15 @@
 // Tela da lista: seções, marcar, deslizar, ajuste rápido, adicionar/buscar, modo compra,
-// progresso, finalizar, lista fechada, atividade e envio por texto.
+// progresso, finalizar, tela inicial (lista fechada, ou aberta por outra pessoa), atividade e envio por texto.
 
-import { $, esc, brl, n2, qtxt, parseN, hojeISO, dataLonga, ic, normal, toast, pedir, abrirFolha, fecharFolha, vibrar, uid8,
-  haQuanto, adivinha, passo, pref, salvarPref, compartilhar, aLista, CHECK, SEC_IC } from './util.js';
+import { $, esc, brl, n2, qtxt, parseN, hojeISO, dataLonga, dataCurta, ic, normal, toast, pedir, abrirFolha, fecharFolha, vibrar, uid8,
+  fecharAviso, haQuanto, adivinha, passo, pref, salvarPref, compartilhar, aLista, CHECK, SEC_IC } from './util.js';
 import { S, enviar, aoMudar, eu, status, pendentes, agoraServidor, mensagemErro, semAcesso, nomeLista } from './store.js';
+import { conexao, chaveDe } from './api.js';
 import { retratoDaCompra } from './ops.js';
+import { lerEntrada, estouDentro, temAbertura, cartaoAberta, textoDoResumo, ofereceFinalizar, nadaAPegar, textoTudoPego, entradaDeDono } from './inicio.js';
 import { abrirItem } from './ui-item.js';
 import { abrirCupom } from './ui-cupom.js';
+import { abrirResumo, resumoDeAgora } from './ui-resumo.js';
 import { invalidarHistorico, historicoGuardado } from './ui-hist.js';
 import { dicaDaLinha, renderSugCard, notaFechada, aplicarUma, abrirSugestoes, sugestoesParaVer, iniciarSugestoes } from './ui-sug.js';
 import { ico } from './icones.js';
@@ -35,6 +38,41 @@ const rapida = () => E().aberta !== false && E().modo === 'rapida';
 const servidorNovo = () => S.base.sabeModo === true;
 // Lista que ainda não tem nenhum item "de costume" (toda casa nova começa assim): não existe "compra do mês" para abrir.
 const semCostume = est => servidorNovo() && !est.itens.some(i => i.padrao > 0);
+
+/* ---------- a lista não abre sozinha ---------- */
+// Quando outra pessoa abre uma lista, este celular fica na tela inicial com o cartão "Fulano abriu uma compra" e só
+// entra com o toque em "Abrir a lista". O aparelho guarda, por lista, em qual abertura já entrou ({id, dentro}):
+// quem abriu entra direto; quem já entrou continua dentro ao reabrir o app; lista nova volta a perguntar.
+// A regra está em js/inicio.js (estouDentro). Servidor antigo (não manda 'abertura'): tudo como antes.
+const K_ENTRADA = chaveDe('entrada', (conexao() || {}).id || '_');
+const entradaGuardada = () => { try { return lerEntrada(localStorage.getItem(K_ENTRADA)); } catch (_) { return null; } };
+function guardarEntrada(id, dentro) { try { if (id) localStorage.setItem(K_ENTRADA, JSON.stringify({ id, dentro: !!dentro })); } catch (_) {} }
+const sabeAbertura = () => S.base.sabeAbertura === true;
+// A tela mostra a lista? (fechada, ou aberta por outra pessoa e ainda sem o toque em "Abrir a lista": tela inicial)
+const dentro = () => { const est = E(); return est.aberta !== false && (!sabeAbertura() || estouDentro(est, eu(), entradaGuardada())); };
+// Dá para voltar à tela inicial sem fechar a lista? (só quando o servidor conta de quem é a abertura)
+const podeSair = () => sabeAbertura() && temAbertura(E());
+// Acabei de abrir (ou reabrir) a lista neste aparelho: já estou dentro dela.
+function marcarMinhaAbertura() { const ab = E().abertura; if (ab && ab.id) guardarEntrada(ab.id, true); }
+// Entrei direto por ser quem abriu (inclusive a lista que o servidor abre ao criar a casa): fica anotado no aparelho.
+// Assim, corrigir o próprio nome em Ajustes não me devolve à tela inicial como se a lista fosse de outra pessoa.
+function firmarEntrada() {
+  if (!sabeAbertura()) return;
+  const id = entradaDeDono(E(), eu(), entradaGuardada());
+  if (id) guardarEntrada(id, true);
+}
+function entrarNaLista() {
+  if (E().aberta === false) return;
+  marcarMinhaAbertura();
+  scrollTo(0, 0); renderLista();
+}
+function irParaInicio() {
+  if (!podeSair()) return;
+  apagaJa();
+  if (busca) limpaBusca(false);
+  guardarEntrada(E().abertura.id, false);
+  setModo(false); scrollTo(0, 0); renderLista();
+}
 
 /* ---------- sugestões da compra rápida ---------- */
 // Os itens mais prováveis: os que mais aparecem no histórico guardado neste aparelho; no empate (ou sem histórico),
@@ -77,7 +115,9 @@ let presTxt = null;
 function renderPresenca() {
   const p = E().presenca || {}, agora = agoraServidor(), meu = eu();
   const on = Object.keys(p).filter(n => n && n !== meu && agora - Number(p[n]) < 20000);
-  const t = !on.length ? '' : on.length === 1 ? `${on[0]} está na lista agora` : `${on.join(' e ')} estão na lista agora`;
+  // O servidor sabe quem está com o app aberto, não em que tela: por isso "no app", e só dentro da lista (na tela
+  // inicial seria uma linha a mais dizendo o que não é verdade: ninguém "está na lista" fechada).
+  const t = !on.length || !dentro() ? '' : on.length === 1 ? `${on[0]} está no app agora` : `${on.join(' e ')} estão no app agora`;
   if (t === presTxt) return;
   presTxt = t;
   const el = $('pres'); el.hidden = !t; el.textContent = '';
@@ -128,7 +168,9 @@ export function renderLista() {
   if (!pronto) return;
   if (arrastando) { sujo = true; return; }
   sujo = false;
+  firmarEntrada();
   const est = E(), its = itensVisiveis(), agora = agoraServidor(), rap = rapida();
+  if (est.aberta === false) { tudoAvisada = ''; tiraAvisoTudo(); }
   renderStatus(); renderPresenca();
 
   // Compra rápida: só o que foi posto nela. Lista do mês: os itens de costume 0 que não estão nesta compra (criados numa
@@ -153,6 +195,9 @@ export function renderLista() {
       + `<small class="num">${avulsos.length}</small>${ico('seta')}</button><div class="group">${avulsos.map(i => linha(i, agora, false)).join('')}</div></div>`;
   }
   const c = contas(its);
+  // O aviso "Tudo pego! · Finalizar compra" só fica enquanto for verdade: desmarcaram um item (aqui ou no outro
+  // celular), desfizeram um "não tinha" ou entrou item novo, ele sai.
+  if (avisoTudo && !nadaAPegar(c)) tiraAvisoTudo();
   const list = $('list');
   // Sempre no fim da lista: o caminho para voltar à tela inicial sem salvar nada.
   const fim = '<div class="fim">' + (rap && !semCostume(est) ? '<button type="button" class="linkbtn" data-fim="mes">Trazer a lista do mês</button>' : '')
@@ -168,8 +213,9 @@ export function renderLista() {
     list.innerHTML = '<p class="empty">A lista está vazia.<br>Escreva no campo acima para pôr o primeiro item.</p>' + fim;
   } else {
     const tudo = c.tot && c.on + c.nt === c.tot;
+    // Tudo pego: quem convida a finalizar é o botão do cartão do topo (e o aviso, uma vez, ao marcar o último item).
     list.innerHTML = (rap ? sugestoes(its, false) : '')
-      + (tudo ? `<p class="empty" style="padding-bottom:0">${c.on ? 'Pegou tudo. Bora pro caixa e finalizar a compra.' : 'Nada mais para pegar.'}</p>` : '') + h
+      + (tudo && !c.on ? '<p class="empty" style="padding-bottom:0">Nada mais para pegar.</p>' : '') + h
       + (rap ? '<p class="dica">Toque no item para marcar. Arraste para a esquerda para tirar da compra; para a direita para dizer que não tinha. Segure o dedo para editar.</p>'
         : '<p class="dica">Toque no item para marcar. Arraste para a esquerda para apagar; para a direita para dizer que não tinha ou tirar desta compra. Segure o dedo para editar.</p>')
       + fim;
@@ -201,26 +247,53 @@ export function renderLista() {
   // tem de estar à vista sem abrir o menu nem rolar a lista inteira). Depois disso fica no menu ⋮ e no fim da lista.
   $('btnFechar').classList.toggle('so-ios', c.on > 0);
 
+  // Estou na lista, ou na tela inicial (lista fechada, ou aberta por outra pessoa e eu ainda não entrei)?
+  const aberta = est.aberta !== false, den = dentro();
   renderPend(est);
-  renderSugCard(est, c.on > 0);
+  if (den) renderSugCard(est, c.on > 0); else if ($('sugCard').innerHTML) $('sugCard').innerHTML = '';
   $('dlMerc').innerHTML = (est.mercados || []).map(m => `<option value="${esc(m)}">`).join('');
 
-  const aberta = est.aberta !== false;
-  if (!aberta && modo) setModo(false);   // a lista fechou (aqui ou no outro celular): solta a tela e sai do modo compra
-  $('aberta').hidden = !aberta; $('fechada').hidden = aberta;
-  if (!aberta) renderFechada(est);
-  else if ($('sNova').classList.contains('open')) fecharFolha();   // o outro celular abriu a lista enquanto eu escolhia
-  // Botão flutuante (pele Material 3): com a lista fechada vira "Nova lista"; estendido também com a lista vazia.
-  // Em tela baixa o botão largo tapava os cartões "Compra do mês"/"Compra rápida": lá fica só o "+".
-  $('vLista').classList.toggle('fab-ext', S.carregado && (aberta ? !h : innerHeight >= 760));
-  $('fabTxt').textContent = aberta ? 'Adicionar' : 'Nova lista';
-  $('fab').setAttribute('aria-label', aberta ? 'Adicionar item' : 'Nova lista');
+  if (!den && modo) setModo(false);   // a lista fechou (aqui ou no outro celular) ou saí dela: solta a tela e sai do modo compra
+  if (!den && busca) { busca = ''; $('q').value = ''; renderBusca(); }
+  $('aberta').hidden = !den; $('fechada').hidden = den;
+  $('btnInicio').hidden = !(den && podeSair());
+  if (!den) renderInicio(est);
+  if (aberta && $('sNova').classList.contains('open')) fecharFolha();   // o outro celular abriu a lista enquanto eu escolhia
+  // Botão flutuante (pele Material 3): na lista é "Adicionar" (estendido só com a lista vazia); na tela inicial, com a
+  // lista fechada, é "Nova lista". Com a lista aberta por outra pessoa ele some: o caminho é o cartão "Abrir a lista"
+  // (abrir outra lista por cima apagaria a compra em andamento).
+  // Tela inicial, pele Material 3: começar a lista é no botão flutuante "Nova lista" enquanto ele não tapa nada. Na
+  // casa nova (sem nenhuma compra), ou quando o conteúdo chega até ele (tela baixa, vários cartões), o mesmo botão
+  // fica na própria tela, com o nome escrito, e o flutuante some: nada fica escondido atrás dele.
+  $('vLista').classList.remove('nova-na-tela');
+  $('vLista').classList.toggle('sem-fab', !den && (aberta || !est.ultima));
+  $('vLista').classList.toggle('inicio', !den);
+  $('fabTxt').textContent = den ? 'Adicionar' : 'Nova lista';
+  $('fab').setAttribute('aria-label', den ? 'Adicionar item' : 'Nova lista');
+  $('vLista').classList.toggle('fab-ext', S.carregado && (den ? !h : true));
+  $('vLista').classList.toggle('nova-na-tela', S.carregado && !den && fabTapa());   // medido com o flutuante na tela
   if (busca) renderBusca();
 }
 
-function renderPend(est) {
-  const p = est.pendentes || [], pr = p.find(x => x.pronto), p0 = pr || p[0];
+// O aviso dos cupons guardados (um de cada vez): na lista fica no topo; na tela inicial, depois da última compra.
+function avisoCupom(est) {
+  const p = est.pendentes || [], pr = p.find(x => x.pronto);
   const dm = s => esc(String(s || '').split('-').reverse().slice(0, 2).join('/'));
+  if (!p.length || semAcesso()) return '';
+  // Mais de 3 dias esperando (o servidor marca 'velho' e para de tentar sozinho): tentar de novo ou desistir.
+  if (!pr && p.every(x => x.velho)) {
+    return `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'A SEFAZ não entregou o cupom de ' + dm(p[0].em) : 'A SEFAZ não entregou ' + p.length + ' cupons'}<small>Já faz dias. Toque para tentar de novo, importar o arquivo da nota ou desistir.</small></span><button type="button" class="pill" data-pend>Ver</button></div>`;
+  }
+  return pr
+    ? `<div class="banner ok">${ico('okCirc')}<span class="t">O cupom de ${dm(pr.em)} chegou na SEFAZ<small>Toque para importar com os preços exatos.</small></span><button type="button" class="pill" data-pend>Importar</button></div>`
+    : `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'Cupom de ' + dm(p[0].em) + ' esperando a SEFAZ' : p.length + ' cupons esperando a SEFAZ'}<small>O mercado tem até 24 h para enviar. O app confere sozinho e avisa aqui.</small></span><button type="button" class="pill" data-pend>Tentar</button></div>`;
+}
+function abrirPendente() {
+  const p = E().pendentes || [], p0 = p.find(x => x.pronto) || p[0];
+  if (p0) abrirCupom(p0.url);
+}
+
+function renderPend(est) {
   let h = '';
   if (semAcesso()) {
     // A chave foi recusada: alguém tirou o acesso dos outros celulares. A fila guardada continua no aparelho.
@@ -228,35 +301,84 @@ function renderPend(est) {
   } else if (status() === 'erro' && mensagemErro()) {
     h += `<div class="banner red">${ico('erro')}<span class="t">${esc(mensagemErro())}<small>Suas alterações ficam guardadas neste aparelho.</small></span><button type="button" class="pill" id="pAjustes">Ajustes</button></div>`;
   }
-  // Mais de 3 dias esperando (o servidor marca 'velho' e para de tentar sozinho): tentar de novo ou desistir.
-  const velhos = p.length && !pr && p.every(x => x.velho);
-  if (velhos) {
-    h += `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'A SEFAZ não entregou o cupom de ' + dm(p[0].em) : 'A SEFAZ não entregou ' + p.length + ' cupons'}<small>Já faz dias. Toque para tentar de novo ou desistir dele.</small></span><button type="button" class="pill" id="pTentar">Ver</button></div>`;
-  } else if (p.length) {
-    h += pr
-      ? `<div class="banner ok">${ico('okCirc')}<span class="t">O cupom de ${dm(pr.em)} chegou na SEFAZ<small>Toque para importar com os preços exatos.</small></span><button type="button" class="pill" id="pTentar">Importar</button></div>`
-      : `<div class="banner">${ico('relogio')}<span class="t">${p.length === 1 ? 'Cupom de ' + dm(p[0].em) + ' esperando a SEFAZ' : p.length + ' cupons esperando a SEFAZ'}<small>O mercado tem até 24 h para enviar. O app confere sozinho e avisa aqui.</small></span><button type="button" class="pill" id="pTentar">Tentar</button></div>`;
-  }
-  $('pend').innerHTML = h;
-  if ($('pTentar')) $('pTentar').onclick = () => abrirCupom(p0.url);
+  // Na lista, o aviso dos cupons guardados vem aqui; na tela inicial ele é o terceiro bloco (renderInicio).
+  if (dentro()) h += avisoCupom(est);
+  if ($('pend').innerHTML !== h) $('pend').innerHTML = h;
   if ($('pAjustes')) $('pAjustes').onclick = () => $('btnConfig').click();
   if ($('pConvite')) $('pConvite').onclick = () => dispatchEvent(new CustomEvent('mercado:entrada', { detail: 'codigo' }));
 }
 
-function renderFechada(est) {
-  const u = est.ultima, n = est.itens.filter(i => i.padrao > 0).length;
-  $('fechada').innerHTML = `<div class="card done-card"><div class="ok">${ico('okGrande')}</div><h2>${u ? 'Compra finalizada' : 'Lista fechada'}</h2>`
-    + (u ? `<span class="tot num">${esc(brl(u.total))}</span><p>${esc(dataLonga(u.data))}${u.mercado ? ' · ' + esc(u.mercado) : ''}<br>${esc(u.itens)} ${Number(u.itens) === 1 ? 'item' : 'itens'} · ${u.origem === 'cupom' ? 'valores do cupom fiscal' : 'lançada no app'}</p>` : '')
-    + `<button type="button" class="linkbtn" id="fVerHist">Ver no histórico</button></div>`
-    + cartoesNova(est)
-    + notaFechada()
-    + (u && u.origem !== 'cupom' ? `<button type="button" class="abrir" id="fCupom"><span class="ic2">${ico('qr')}</span><span><b>Importar o cupom</b><small>Troca os valores lançados pelos exatos e atualiza a lista</small></span></button>` : '');
-  $('fVerHist').onclick = () => document.querySelector('[data-tab=vHist]').click();
-  if ($('fCupom')) $('fCupom').onclick = () => abrirCupom();
-  const an = $('fechada').querySelector('[data-antigo]'); if (an) an.onclick = () => abrirCupom();
+// O botão flutuante "Nova lista" ficaria em cima do conteúdo da tela inicial? (com a tela parada no topo)
+// Só na pele Material 3 (na iOS ele não existe) e só quando ele está na tela.
+function fabTapa() {
+  const fab = $('fab'), ult = $('fechada').lastElementChild;
+  if (!ult || !fab || !fab.getClientRects().length) return false;
+  // offsetTop: o lugar do botão na tela, sem contar o encolher ao rolar nem o subir junto com um aviso.
+  return ult.getBoundingClientRect().bottom + scrollY > fab.offsetTop - 8;
 }
 
-// As duas formas de começar uma lista (tela da lista fechada e folha do botão "+").
+/* ---------- tela inicial ---------- */
+// No máximo três blocos, nesta ordem: (1) a lista que está aberta e em que este celular ainda não entrou;
+// (2) a última compra, com o resumo; (3) um aviso que pede ação (cupom guardado). Começar uma lista é no botão
+// "Nova lista" (flutuante na pele Material 3; no corpo da tela na pele iOS, que não tem botão flutuante).
+function renderInicio(est) {
+  const u = est.ultima, aberta = est.aberta !== false;
+  let h = '';
+  if (!S.carregado) {
+    h = status() === 'offline'
+      ? '<p class="empty">Sem internet para buscar a lista pela primeira vez.<br>Assim que a conexão voltar ela aparece aqui.</p>'
+      : '<div class="spin"><i></i>Carregando…</div>';
+    if ($('fechada').innerHTML !== h) $('fechada').innerHTML = h;
+    return;
+  }
+  if (aberta) {
+    const c = cartaoAberta(est, eu()), ab = est.abertura || {};
+    const ha = ab.em ? haQuanto(ab.em, agoraServidor()) : '';
+    h += `<section class="ini-aberta" aria-label="Lista aberta"><div class="ini-quem"><span class="ini-av" aria-hidden="true">${c.minha ? ico('mes') : esc(c.inicial)}</span>`
+      + `<div><b>${esc(c.titulo)}</b><small class="num">${esc(c.detalhe)}${ha ? ' · ' + esc(ha === 'agora' ? 'agora há pouco' : ha) : ''}</small></div></div>`
+      + (c.itens ? `<div class="ini-prog" role="progressbar" aria-label="Itens pegos" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(c.pegos / c.itens * 100)}"><i style="width:${(c.pegos / c.itens * 100).toFixed(1)}%"></i></div>` : '')
+      + `<button type="button" class="ini-btn" data-ini="entrar">${esc(c.botao)}</button></section>`;
+  }
+  if (u) {
+    const t = textoDoResumo(u, eu()), total = Number(u.total) || 0, n = Number(u.itens) || 0;
+    const linha = [n + (n === 1 ? ' item' : ' itens'), u.tipo === 'rapida' ? 'compra rápida' : u.tipo === 'mes' ? 'compra do mês' : '', u.origem === 'cupom' ? 'cupom fiscal' : ''].filter(Boolean);
+    // Com uma lista aberta na tela, a última compra encolhe para uma linha: o aviso que pede ação (cupom) tem de
+    // caber na primeira dobra junto com o cartão da lista.
+    if (aberta) {
+      const selo = t && t.selos.length ? t.selos.map(s => s.t).join(' · ') : '';
+      h += `<section class="ini-ult mini" aria-label="Última compra"><div class="ini-mini-t"><div class="ini-over">Última compra · ${esc(dataCurta(u.data))}</div>`
+        + `<div class="ini-sub num">${esc([total > 0 ? brl(total) : '', linha[0], selo].filter(Boolean).join(' · '))}</div></div>`
+        + `<button type="button" class="pill" data-ini="${t ? 'resumo' : 'hist'}">${t ? 'Resumo' : 'Histórico'}</button></section>`;
+    } else h += `<section class="ini-ult" aria-label="Última compra"><div class="ini-over">Última compra · ${esc(dataLonga(u.data))}</div>`
+      + `<div class="ini-tot num">${total > 0 ? esc(brl(total)) : esc(linha.shift())}</div>`
+      + `<div class="ini-sub">${esc([u.mercado].concat(linha).filter(Boolean).join(' · '))}</div>`
+      + (t ? `<div class="ini-selos">${t.selos.map(s => `<span class="ini-selo ${s.bom ? 'bom' : ''}">${s.bom ? ico('ok') : ''}${esc(s.t)}</span>`).join('')}</div>` : '')
+      + `<div class="ini-acts"><button type="button" class="pill" data-ini="${t ? 'resumo' : 'hist'}">${t ? 'Ver resumo' : 'Ver no histórico'}</button>`
+      + (u.origem !== 'cupom' ? '<button type="button" class="lk-mini" data-ini="cupom">Importar o cupom</button>' : '') + '</div></section>';
+  } else if (!aberta) {
+    h += `<section class="ini-vazio"><div class="ini-vazio-ic" aria-hidden="true">🛒</div><h2>Nenhuma compra ainda</h2>`
+      + `<p>Toque em “${semCostume(est) ? 'Fazer a lista' : 'Nova lista'}” para começar. Depois de finalizar, o resumo da compra aparece aqui.</p></section>`;
+  }
+  // O botão de começar a lista na própria tela: sempre na pele iOS (que não tem botão flutuante); na Material 3, na
+  // casa nova e quando o flutuante taparia o conteúdo (classe nova-na-tela, ver renderLista).
+  if (!aberta) h += `<button type="button" class="big ${u ? 'so-ios ' : ''}ini-nova" data-ini="nova">${semCostume(est) ? 'Fazer a lista' : 'Nova lista'}</button>`;
+  h += avisoCupom(est);
+  if (!aberta) h += notaFechada();
+  if ($('fechada').innerHTML !== h) $('fechada').innerHTML = h;
+}
+function aoTocarInicio(e) {
+  const t = e.target instanceof Element ? e.target : null; if (!t) return;
+  if (t.closest('[data-pend]')) { abrirPendente(); return; }
+  const b = t.closest('[data-ini]'); if (!b) return;
+  const a = b.dataset.ini;
+  if (a === 'entrar') entrarNaLista();
+  else if (a === 'resumo') { if (!abrirResumo()) document.querySelector('[data-tab=vHist]').click(); }
+  else if (a === 'hist') document.querySelector('[data-tab=vHist]').click();
+  else if (a === 'cupom') abrirCupom();
+  else if (a === 'nova') abrirNova();
+}
+
+// As duas formas de começar uma lista (folha do botão "Nova lista").
 function cartoesNova(est) {
   const n = est.itens.filter(i => i.padrao > 0).length;
   // Sem itens de costume, um caminho só: a compra rápida, com as sugestões para tocar.
@@ -277,11 +399,33 @@ function abrirNova() {
 }
 
 /* ---------- ações ---------- */
+let tudoAvisada = '';                  // a lista (id da abertura) que já recebeu o aviso "Tudo pego!" neste aparelho
+let avisoTudo = false, tAvisoTudo = 0; // o aviso "Tudo pego! · Finalizar compra" está na tela
+// Esse aviso sai da tela assim que a pessoa vai finalizar por qualquer caminho, ou a lista fecha: não fica um botão
+// "Finalizar compra" em cima do resumo da compra que acabou de ser finalizada.
+function tiraAvisoTudo() {
+  if (!avisoTudo) return;
+  avisoTudo = false; clearTimeout(tAvisoTudo);
+  const m = $('toast'), b = m && m.querySelector('button');
+  if (m && !m.hidden && b && b.textContent === 'Finalizar compra') fecharAviso();
+}
 function marcar(it) {
   if (it.qtd <= 0) { abrirItem(it); return; }
   const outro = it.pego && it.por && it.por !== eu() ? it.por : '';
   enviar({ t: 'marcar', item: it.id, valor: !it.pego });
   vibrar(it.pego ? 6 : 10);
+  // O último item acabou de ser marcado: oferece finalizar (o convite também fica no topo da lista).
+  // Uma vez por lista aberta: desmarcar e marcar de novo (ou ir pondo e marcando na compra rápida) não repete o aviso.
+  if (!it.pego) {
+    const lista = (E().abertura && E().abertura.id) || '1';
+    const c = contas(itensVisiveis());
+    if (ofereceFinalizar(c, rapida(), lista, tudoAvisada)) {
+      tudoAvisada = lista; avisoTudo = true;
+      clearTimeout(tAvisoTudo); tAvisoTudo = setTimeout(() => { avisoTudo = false; }, 6500);
+      toast(textoTudoPego(c), 'Finalizar compra', abrirFinalizar, { ms: 6000 });
+    }
+  }
+  else tiraAvisoTudo();   // desmarcou: o convite para finalizar deixou de valer
   if (outro) toast(`${it.nome} voltou para a lista (${outro} tinha pegado).`, 'Desfazer', () => enviar({ t: 'marcar', item: it.id, valor: true }));
 }
 
@@ -290,7 +434,7 @@ function marcar(it) {
 function adiar(id, op, msg) {
   apagando[id] = { op, t: setTimeout(() => { delete apagando[id]; enviar(op); }, 6000) };
   renderLista();
-  toast(msg, 'Desfazer', () => { const a = apagando[id]; if (!a) return; clearTimeout(a.t); delete apagando[id]; renderLista(); });
+  toast(msg, 'Desfazer', () => { const a = apagando[id]; if (!a) return; clearTimeout(a.t); delete apagando[id]; renderLista(); }, { destrutivo: true });
 }
 export function apagar(id) {
   const it = acha(id); if (!it || apagando[id]) return;
@@ -373,9 +517,11 @@ function fecharJa() {
   toast('Lista fechada.', 'Desfazer', () => {
     if (!novo) { abrirMes(); return; }          // servidor ainda antigo: só sabe reabrir a lista do mês
     enviar({ t: 'restaurar', de: fechou.id, modo: foto.modo, itens: foto.itens });
-    if (eraModo) { setModo(true); renderLista(); }
+    marcarMinhaAbertura();
+    if (eraModo) setModo(true);
+    renderLista();
     toast('Lista reaberta como estava.');
-  });
+  }, { destrutivo: true });
 }
 function fechar() {
   const rap = rapida(), its = itensVisiveis().filter(i => i.qtd > 0), n = its.filter(i => i.pego).length;
@@ -385,9 +531,10 @@ function fechar() {
     pedir('Fechar sem salvar?', rap ? 'Os itens desta compra rápida saem da lista e nada vai para o histórico.' : 'As quantidades ajustadas e as observações desta compra voltam ao de costume.', 'Fechar', fecharJa, true);
   } else fecharJa();
 }
-function abrirMes() { enviar({ t: 'abrirLista' }); toast('Compra do mês aberta.', 'Desfazer', fecharJa); }
+function abrirMes() { enviar({ t: 'abrirLista' }); marcarMinhaAbertura(); renderLista(); toast('Compra do mês aberta.', 'Desfazer', fecharJa); }
 function abrirRapida() {
   enviar({ t: 'abrirLista', modo: 'rapida' });
+  marcarMinhaAbertura(); renderLista();
   scrollTo(0, 0);
   toast('Compra rápida aberta.', 'Desfazer', fecharJa);
   // A busca é o caminho principal: já fica com o cursor. Sem rolar a tela: o selo "Compra rápida" do cartão tem de
@@ -444,7 +591,7 @@ function ligaLista() {
     const sg = t.closest('[data-sug]');
     if (sg) { porNaCompra(sg.dataset.sug); return; }
     const fm = t.closest('[data-fim]');
-    if (fm) { if (fm.dataset.fim === 'mes') trazerMes(); else if (fm.dataset.fim === 'sug') abrirSugestoes(); else fechar(); return; }
+    if (fm) { const f = fm.dataset.fim; if (f === 'mes') trazerMes(); else if (f === 'sug') abrirSugestoes(); else fechar(); return; }
     const su = t.closest('[data-sg]');
     if (su) { aplicarUma(su.dataset.sg); return; }
     const a = t.closest('.act [data-a]');
@@ -689,6 +836,7 @@ function ligaBusca() {
 
 export function focarBusca() {
   if (E().aberta === false) { abrirNova(); return; }
+  if (!dentro()) entrarNaLista();   // lista aberta por outra pessoa: o atalho "novo item" entra nela
   $('q').focus();
 }
 
@@ -728,6 +876,8 @@ function setModo(v, avisa) {
 
 /* ---------- finalizar ---------- */
 function abrirFinalizar() {
+  tiraAvisoTudo();
+  if (E().aberta === false) return;   // já foi finalizada (aqui ou no outro celular)
   const est = E(), its = itensVisiveis().filter(i => i.qtd > 0);
   const pegos = its.filter(i => i.pego && !i.falta), nt = its.filter(i => i.falta && !i.pego), resto = its.filter(i => !i.pego && !i.falta);
   if (!pegos.length) return;
@@ -748,11 +898,18 @@ function abrirFinalizar() {
   $('fSalvar').onclick = $('fOk').onclick = () => {
     const total = parseN($('fTot').value);
     const info = { mercado: $('fMerc').value.trim(), data: $('fData').value || hojeISO(), total: total == null ? '' : total };
-    fecharFolha();
+    fecharFolha(); tiraAvisoTudo();
+    if (E().aberta === false) return;   // o outro celular finalizou enquanto esta folha estava aberta
     apagaJa();   // item apagado ou tirado da compra há menos de 6 s não entra na compra finalizada
     enviar({ t: 'finalizar', compra: uid8(), info });
     setModo(false); invalidarHistorico(); scrollTo(0, 0);
-    toast(status() === 'offline' ? 'Compra guardada. Vai para o histórico quando a internet voltar.' : 'Compra salva no histórico. Lista pronta para a próxima.');
+    const semNet = status() === 'offline';
+    // O resumo da compra abre na hora (o outro celular vê o mesmo quando o estado chegar lá).
+    setTimeout(() => {
+      const abriu = resumoDeAgora();
+      if (semNet) toast('Compra guardada. Vai para o histórico quando a internet voltar.');
+      else if (!abriu) toast('Compra salva no histórico. Lista pronta para a próxima.');
+    }, 80);
   };
   abrirFolha('sFin');
 }
@@ -799,6 +956,7 @@ function ligaMenu() {
     if (!menu.hidden) { fecha(); return; }
     const rap = rapida();
     $('mMes').hidden = !rap || semCostume(E());
+    $('mInicio').hidden = !podeSair();
     $('mLimpar').hidden = $('btnLimpar').hidden;
     $('mLimpar').querySelector('span').textContent = rap ? 'Esvaziar a compra' : 'Limpar marcações';
     menu.hidden = false; bm.setAttribute('aria-expanded', 'true');
@@ -808,6 +966,7 @@ function ligaMenu() {
   $('mMes').onclick = () => { fecha(); trazerMes(); };
   $('mLimpar').onclick = () => { fecha(); limparTudo(); };
   $('mFechar').onclick = () => { fecha(); fechar(); };
+  $('mInicio').onclick = () => { fecha(); irParaInicio(); };
   menu.addEventListener('keydown', e => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
@@ -833,6 +992,9 @@ function novidades(info) {
   pegos.forEach(i => flash.add(i.id));
   (info.faltas || []).forEach(i => flash.add(i.id));
   if (avisos.length) return;
+  if (novaAbertura()) return;
+  // Na tela inicial (lista de outra pessoa em que ainda não entrei) o cartão já conta o andamento: sem avisos a cada item.
+  if (!dentro()) return;
   if (pegos.length) {
     const quem = Array.from(new Set(pegos.map(i => i.por)));
     const nome = quem.length === 1 ? quem[0] : quem.join(' e ');
@@ -842,6 +1004,25 @@ function novidades(info) {
     const f = info.faltas;
     toast(f.length === 1 ? `Não tinha ${f[0].nome} no mercado.` : `${f.length} itens marcados como “não tinha”.`);
   }
+}
+
+// Outra pessoa abriu uma lista enquanto este celular estava no app: além do cartão da tela inicial, um aviso com
+// "Abrir", só para quem está em outra aba (Histórico, Relatórios). Uma vez por abertura.
+let aberturaVista = null;
+function novaAbertura() {
+  const est = E(), ab = est.abertura;
+  if (aberturaVista === null) { aberturaVista = (ab && ab.id) || ''; return false; }
+  if (!sabeAbertura() || est.aberta === false || !ab || !ab.id || ab.id === aberturaVista) return false;
+  aberturaVista = ab.id;
+  if (ab.por === eu() || dentro()) return false;
+  vibrar(30);
+  // Na aba Lista o cartão "Fulano abriu uma compra · Abrir a lista" já está na tela: o aviso seria a mesma coisa de novo.
+  if (!$('vLista').hidden) return true;
+  toast(`${ab.por || 'Alguém'} abriu uma ${est.modo === 'rapida' ? 'compra rápida' : 'compra do mês'}.`, 'Abrir', () => {
+    if ($('vLista').hidden) document.querySelector('[data-tab=vLista]').click();
+    entrarNaLista();
+  });
+  return true;
 }
 
 /* ---------- início ---------- */
@@ -855,7 +1036,10 @@ export function iniciarLista() {
   $('btnShare').onclick = enviarLista;
   $('btnAtiv').onclick = $('btnAtivTop').onclick = () => { renderAtividade(); abrirFolha('sAtiv'); };
   $('fab').onclick = () => { if (E().aberta !== false) scrollTo(0, 0); focarBusca(); };
-  $('fechada').addEventListener('click', escolherNova);
+  $('fechada').addEventListener('click', aoTocarInicio);
+  $('pend').addEventListener('click', e => { if (e.target instanceof Element && e.target.closest('[data-pend]')) abrirPendente(); });
+  $('btnInicio').onclick = irParaInicio;
+  novaAbertura();   // guarda a abertura que já estava na tela ao abrir o app (essa não vira aviso)
   $('nBody').addEventListener('click', escolherNova);
   ligaMenu();
   iniciarSugestoes(() => renderLista());
@@ -869,9 +1053,11 @@ export function iniciarLista() {
   $('btnLimpar').onclick = limparTudo;
   $('btnFechar').onclick = fechar;
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { pedirTela(); renderLista(); } });
+  // Tela inicial: o botão "Nova lista" encolhe ou estende conforme o que cabe (celular virado, janela mudou de tamanho).
+  addEventListener('resize', () => { if (!dentro() && !$('vLista').hidden) renderLista(); });
 
   setFiltro(filtro);
-  if (modo && E().aberta === false) modo = false;
+  if (modo && !dentro()) modo = false;
   setModo(modo);
 
   aoMudar(info => {
@@ -890,7 +1076,7 @@ export function iniciarLista() {
   }, 5000);
   setInterval(() => {
     if (document.hidden || busca || ajustando || arrastando || $('vLista').hidden || document.documentElement.classList.contains('com-folha')) return;
-    if (E().itens.some(i => i.pego && i.por && i.por !== eu())) renderLista();
+    if (!dentro() ? E().aberta !== false : E().itens.some(i => i.pego && i.por && i.por !== eu())) renderLista();
   }, 30000);
   renderLista();
 }

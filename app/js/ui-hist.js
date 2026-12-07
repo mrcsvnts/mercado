@@ -6,6 +6,8 @@ import { $, esc, brl, qtxt, ic, dataLonga, normal, toast, pedir, abrirFolha, fec
 import { chamar, conexao, chaveDe } from './api.js';
 import { S, enviar } from './store.js';
 import { tipoDaCompra } from './sugestao.js';
+import { resumoLimpo } from './inicio.js';
+import { blocosDoResumo } from './ui-resumo.js';
 
 // Cada lista deste aparelho guarda o seu histórico (a lista "0" continua em 'mercado:hist').
 const K_HIST = chaveDe('hist', (conexao() || {}).id || '_');
@@ -46,6 +48,8 @@ function arruma(r, fora) {
     id: String(c.id), data: String(c.data || '').slice(0, 10), mercado: String(c.mercado || '').trim(), total: Number(c.total) || 0,
     itens: Number(c.itens) || 0, por: String(c.por || ''), origem: c.origem === 'cupom' ? 'cupom' : 'app',
     tipo: tipoOk(c.tipo) || tipoOk(tipos[c.id]),
+    // Resumo da compra (não tinha, ficou sem pegar, quem pegou): só as finalizadas depois da atualização têm.
+    resumo: resumoLimpo(c.resumo),
   })).filter(c => /^\d{4}-\d{2}-\d{2}$/.test(c.data));
   const ids = new Set(compras.map(c => c.id));
   const itens = (r.itens || []).filter(i => i && ids.has(String(i.c))).map(i => {
@@ -152,6 +156,7 @@ function abrirCompra(id) {
   const tp = c.tipo || tipoDaCompra(c, S.estado.itens.filter(i => i.padrao > 0).length);
   $('dTit').textContent = dataLonga(c.data);
   $('dBody').innerHTML = `<div class="card"><div class="note" style="margin:0">${esc(c.mercado || 'Compra')} · ${origemTxt(c.origem)}${c.por ? ' · ' + esc(c.por) : ''}</div><b class="num" style="font-size:30px;display:block;margin-top:2px">${esc(brl(c.total))}</b><div class="note num" style="margin:2px 0 0">${its.length} ${its.length === 1 ? 'item' : 'itens'}${soma && Math.abs(soma - c.total) > 0.05 ? ' · soma dos itens ' + esc(brl(soma)) : ''}</div></div>` +
+    blocosDoResumo(c) +
     Object.keys(g).map(s => `<div class="sec-h">${ic(s)}<span>${esc(s)}</span><small class="num">${esc(brl(g[s].reduce((a, i) => a + (i.t || 0), 0)))}</small></div><div class="group">${g[s].map(i => `<div class="irow"><span class="txt"><span class="nm">${esc(i.n)}</span><small class="num">${esc(qtxt(i.q, i.u))}${i.p ? ' × ' + esc(brl(i.p)) : ''}</small></span><span class="tot num">${i.t != null ? esc(brl(i.t)) : '—'}</span></div>`).join('')}</div>`).join('') +
     // Compra do mês ou compra rápida: é o que a sugestão de quantidade usa para contar os meses. Dá para corrigir aqui.
     (S.base.hv != null ? `<div class="lbl">Que compra foi essa?</div><div class="seg" role="group" aria-label="Tipo da compra" id="dTipo"><button type="button" data-tp="mes" aria-pressed="${tp === 'mes'}">Compra do mês</button><button type="button" data-tp="rapida" aria-pressed="${tp === 'rapida'}">Compra rápida</button></div><p class="note">O app usa as compras do mês para aprender quanto a casa gasta. A compra rápida conta como reposição.</p>` : '') +

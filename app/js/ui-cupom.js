@@ -1,8 +1,12 @@
 // Cupom fiscal (NFC-e): lê o QR ao vivo pela câmera, por foto ou por link colado,
 // busca os produtos na SEFAZ (pelo servidor da lista), deixa revisar e salva a compra no histórico.
+// Quando a SEFAZ não entrega (pede "não sou um robô", ou a nota saiu em contingência), a pessoa baixa a nota no site
+// da SEFAZ e importa aqui: arquivo XML, página salva (HTML) ou o texto da página colado. O servidor lê (ação
+// 'lerNota') e daí em diante a conferência é a mesma. O arquivo é tratado só como texto (ver js/inicio.js).
 
 import { $, esc, brl, n2, dataLonga, dataCurta, toast, erro, vibrar, abrirFolha, fecharFolha, folhaAberta, carregarScript } from './util.js';
-import { chaveVelha, chaveDaUrl } from './ops.js';
+import { chaveVelha, chaveDaUrl, linkSefaz } from './ops.js';
+import { prepararNota, textoDoArquivo, erroDaNota, avisoNotaCortada, MAX_ARQUIVO_NOTA, MSG_NOTA_GRANDE } from './inicio.js';
 import { chamar } from './api.js';
 import { S, enviar, sincronizar, substituirEstado, status } from './store.js';
 import { invalidarHistorico } from './ui-hist.js';
@@ -17,6 +21,17 @@ let ligado = false;
 const semRede = () => navigator.onLine === false || status() === 'offline';
 const ehLink = t => /^https?:\/\/\S+$/i.test(String(t || '').trim());
 const temCamera = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+// O servidor da lista já sabe ler a nota por arquivo? (é o mesmo que manda 'abertura' no estado)
+const sabeNota = () => S.base.sabeAbertura === true;
+const tipoInicial = n => (n.substituir ? (n.substituir.rapida ? 'rapida' : 'mes') : n.tipo === 'mes' || n.tipo === 'rapida' ? n.tipo : 'mes');
+
+// O passo a passo de importar o arquivo. Com o link do QR em mãos, o primeiro passo já abre a nota no site.
+function passos(url) {
+  const site = url && linkSefaz(url)
+    ? `<a class="lk-site" href="${esc(url)}" ${window.Capacitor ? '' : 'target="_blank"'} rel="noopener noreferrer">Abra a nota no site da SEFAZ</a>`
+    : 'Abra a nota no site da SEFAZ (aponte a câmera do celular para o QR do cupom)';
+  return `<ol class="passos"><li>${site} e marque “Não sou um robô”.</li><li>Baixe a nota (arquivo XML) ou copie a página inteira.</li><li>Volte aqui e escolha o arquivo, ou cole o texto.</li></ol>`;
+}
 
 function espera(texto) {
   pararCamera();
@@ -191,15 +206,18 @@ function inicio(msg, opc = {}) {
     ${msg ? `<div class="warn ${opc.vermelho ? 'red' : opc.laranja ? 'laranja' : ''}" role="${opc.bom ? 'status' : 'alert'}">${esc(msg)}</div>`
       : off ? '<div class="warn laranja">Sem internet agora. Buscar o cupom na SEFAZ precisa de conexão; o app pode guardar o link e importar depois.</div>'
       : '<p class="note" style="margin-top:4px">Leia o QR code do cupom. O app busca os produtos na SEFAZ, cruza com a lista e salva a compra no histórico com os preços exatos.</p>'}
-    ${opc.guardar ? '<button type="button" class="big" id="cGuardar">Guardar para importar depois</button>' : ''}
+    ${opc.importar ? `<button type="button" class="big" id="cImportar">Importar arquivo da nota</button>${passos(opc.url)}` : ''}
+    ${opc.guardar ? `<button type="button" class="big ${opc.importar ? 'ghost' : ''}" id="cGuardar">Guardar para importar depois</button>` : ''}
     ${opc.guardar || opc.repetir ? '<button type="button" class="big ghost" id="cDeNovo">Tentar de novo</button>' : ''}
-    ${temCamera() ? `<button type="button" class="big ${opc.guardar ? 'ghost' : ''}" id="cCamera">Ler o QR com a câmera</button>` : ''}
+    ${temCamera() ? `<button type="button" class="big ${opc.guardar || opc.importar ? 'ghost' : ''}" id="cCamera">Ler o QR com a câmera</button>` : ''}
     <button type="button" class="big ghost" id="cGal">Escolher foto</button>
     <div class="lbl">Ou cole o link do QR</div>
     <div class="form"><div class="f"><input id="cLink" placeholder="http://nfce.sefaz.pe.gov.br/…" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Link do QR do cupom" enterkeyhint="go"></div></div>
     <button type="button" class="big ghost" id="cLer">Ler link</button>
+    ${!opc.importar && sabeNota() ? '<p class="note">A SEFAZ não entregou o cupom? Baixe a nota no site dela e importe o arquivo.</p><button type="button" class="big ghost" id="cImportar">Importar arquivo da nota</button>' : ''}
     ${opc.descartar ? '<button type="button" class="big red" id="cDescartar">Desistir deste cupom</button>' : ''}`;
   if ($('cCamera')) $('cCamera').onclick = abrirCamera;
+  if ($('cImportar')) $('cImportar').onclick = () => importar('', { url: opc.url });
   $('cGal').onclick = escolherFoto;
   const ler = () => {
     const u = $('cLink').value.trim();
@@ -221,6 +239,68 @@ function inicio(msg, opc = {}) {
     fecharFolha();
     toast('Cupom tirado da espera.');
   };
+}
+
+/* ---------- importar o arquivo da nota (ou colar o texto) ---------- */
+let colado = '';          // o texto que a pessoa colou, para devolver a tela igual se a leitura falhar
+let urlNota = '';         // link do QR que a SEFAZ não entregou (o passo 1 abre a nota no site)
+function importar(msg, opc = {}) {
+  pararCamera();
+  nota = null; passo++;
+  $('cOk').hidden = true;
+  if (opc.url) urlNota = String(opc.url);
+  $('cBody').innerHTML = `
+    ${msg ? `<div class="warn ${opc.laranja ? 'laranja' : 'red'}" role="alert">${esc(msg)}</div>` : ''}
+    ${passos(urlNota)}
+    <button type="button" class="big" id="nArq">Escolher o arquivo da nota</button>
+    <div class="lbl">Ou cole o texto da nota</div>
+    <div class="form"><div class="f"><textarea id="nTxt" rows="4" placeholder="Abra a nota, copie a página inteira e cole aqui" aria-label="Texto da nota" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div></div>
+    <button type="button" class="big ghost" id="nLer">Ler o texto colado</button>
+    <button type="button" class="big ghost" id="nVoltar">Voltar ao QR code</button>`;
+  $('nTxt').value = colado;
+  $('nTxt').oninput = () => { colado = $('nTxt').value; };
+  $('nArq').onclick = () => { $('arqNota').value = ''; $('arqNota').click(); };
+  $('nLer').onclick = () => {
+    colado = $('nTxt').value;
+    if (!colado.trim()) { $('nTxt').focus(); toast('Cole o texto da nota no campo.'); return; }
+    lerNota(colado);
+  };
+  $('nVoltar').onclick = () => inicio();
+}
+
+async function aoEscolherArquivo() {
+  const f = $('arqNota').files[0];
+  $('arqNota').value = '';
+  if (!f || folhaAberta() !== 'sCupom') return;
+  if (f.size > MAX_ARQUIVO_NOTA) { importar(MSG_NOTA_GRANDE); return; }
+  if (String(f.type || '').indexOf('image/') === 0) { importar('Esse arquivo é uma foto. Para ler o QR por foto, volte e toque em “Escolher foto”. Aqui entra o arquivo da nota (XML) ou a página salva.'); return; }
+  espera('Abrindo o arquivo…');
+  const meu = ++passo;
+  let texto = '';
+  try { texto = textoDoArquivo(await f.arrayBuffer()); }
+  catch (_) { if (meu === passo) importar('Não consegui abrir esse arquivo.'); return; }
+  if (meu !== passo) return;
+  lerNota(texto);
+}
+
+// Manda a nota (já enxuta) para o servidor ler. Daqui segue a conferência de sempre.
+async function lerNota(texto) {
+  const p = prepararNota(texto);
+  if (!p.ok) { importar(p.erro); return; }
+  if (semRede()) { importar('Sem internet agora. Ler a nota precisa de conexão; tente de novo quando ela voltar.', { laranja: true }); return; }
+  espera('Lendo a nota…');
+  const meu = ++passo;
+  try {
+    const r = await chamar('lerNota', { conteudo: p.conteudo }, { espera: 60000 });
+    if (meu !== passo) return;
+    if (!r.nota || !Array.isArray(r.nota.linhas) || !r.nota.linhas.length) throw new Error('Não achei os produtos nesse arquivo. Baixe a nota no site da SEFAZ (arquivo XML), ou copie a página inteira da nota e cole aqui.');
+    nota = r.nota; deAgora = false; colado = ''; urlNota = '';
+    tipoSel = tipoInicial(nota);
+    revisar();
+  } catch (e) {
+    if (meu !== passo) return;
+    importar(erroDaNota(e), { laranja: e.codigo === 'rede' || e.codigo === 'demora' });
+  }
 }
 
 /* ---------- foto ---------- */
@@ -282,7 +362,7 @@ async function lerCupom(url, guardado) {
   const jaGuardado = guardado || (S.estado.pendentes || []).some(p => p.url === url);
   // Cupom de meses atrás não fica "guardado para depois" (o servidor também recusa): só dá para tentar ler de novo.
   const velho = chaveVelha(chaveDaUrl(url));
-  const extra = jaGuardado ? { descartar: url, repetir: url, guardado: true } : velho ? { repetir: url } : { guardar: url };
+  let extra = jaGuardado ? { descartar: url, repetir: url, guardado: true } : velho ? { repetir: url } : { guardar: url };
   if (semRede()) {
     inicio(jaGuardado
       ? 'Sem internet agora. O cupom continua guardado; o app importa quando a conexão voltar.'
@@ -299,15 +379,22 @@ async function lerCupom(url, guardado) {
     if (!r.nota || !Array.isArray(r.nota.linhas)) throw new Error('O servidor da lista respondeu de um jeito inesperado.');
     nota = r.nota; deAgora = false;
     // Tipo da compra: o da compra que o cupom vai substituir; sem ela, o palpite do servidor pelo tamanho da nota.
-    tipoSel = nota.substituir ? (nota.substituir.rapida ? 'rapida' : 'mes') : nota.tipo === 'mes' || nota.tipo === 'rapida' ? nota.tipo : 'mes';
+    tipoSel = tipoInicial(nota);
     revisar();
   } catch (e) {
     if (meu !== passo) return;
+    // A consulta automática falhou na SEFAZ (ela bloqueou, não respondeu, ou ainda não tem a nota): o servidor novo
+    // manda 'importar', e a saída é oferecida na hora, com o passo a passo.
+    const imp = e.importar === true && sabeNota() ? { importar: true, url } : { url };
+    extra = { ...extra, ...imp };
     if (e.codigo === 'pendente') {
       // O servidor já guardou o cupom; puxa o estado para o aviso aparecer no topo da lista.
       sincronizar();
-      inicio('A SEFAZ ainda não tem esse cupom. O mercado pode levar algumas horas para enviar, às vezes até o dia seguinte. O cupom ficou guardado: ele aparece no topo da lista e o app avisa quando der para importar.',
-        { laranja: true, descartar: url, repetir: url, guardado: true });
+      inicio((e.motivo === 'contingencia'
+        ? 'Esse cupom saiu em contingência: o mercado estava sem conexão com a SEFAZ e ainda não mandou a nota. Pode levar até o dia seguinte.'
+        : 'A SEFAZ ainda não tem esse cupom. O mercado pode levar algumas horas para enviar, às vezes até o dia seguinte.')
+        + ' O cupom ficou guardado e o app avisa quando der para importar.' + (imp.importar ? ' Se a nota já aparece no site da SEFAZ, dá para importar o arquivo agora.' : ''),
+      { laranja: true, descartar: url, repetir: url, guardado: true, ...imp });
     } else if (e.codigo === 'rede') {
       inicio(jaGuardado
         ? 'Sem internet agora. O cupom continua guardado; tente de novo quando a conexão voltar.'
@@ -316,7 +403,7 @@ async function lerCupom(url, guardado) {
       { laranja: true, ...extra });
     } else if (e.codigo === 'velho') {
       // Cupom de meses atrás que a SEFAZ não devolveu: sem "guardar para depois".
-      inicio(e.message || 'A SEFAZ não devolveu esse cupom.', jaGuardado ? { vermelho: true, descartar: url, repetir: url, guardado: true } : { vermelho: true, repetir: url });
+      inicio(e.message || 'A SEFAZ não devolveu esse cupom.', jaGuardado ? { vermelho: true, descartar: url, repetir: url, guardado: true, ...imp } : { vermelho: true, repetir: url, ...imp });
     } else {
       inicio((e && e.message) || 'Não consegui ler esse cupom.', { vermelho: true, ...extra });
     }
@@ -374,6 +461,8 @@ function revisar() {
   let h = `<div class="card"><b style="font-size:18px">${esc(nota.mercado || 'Cupom fiscal')}</b><div class="note num" style="margin:4px 0 0">${esc(dataLonga(nota.data))} · ${linhas.length} ${linhas.length === 1 ? 'produto' : 'produtos'} · <b style="color:var(--fg)">${esc(brl(nota.total))}</b></div></div>`;
   if (nota.jaImportado) h += '<div class="warn red">Esse cupom já está no histórico.</div>';
   else if (nota.parecida) h += '<div class="warn laranja">Já existe no histórico um cupom deste dia com o mesmo valor. Confira se não é o mesmo antes de salvar.</div>';
+  const corte = avisoNotaCortada(nota);
+  if (corte) h += `<div class="warn laranja" id="cCorte">${esc(corte)}</div>`;
   const hist = soHistorico();   // os produtos sem par começam em "Só no histórico"
   if (hist) {
     h += `<div id="cHist"><div class="warn">Cupom antigo, de ${esc(dataLonga(nota.data))}. <span id="cHistTxt"></span></div>
@@ -461,6 +550,7 @@ function ligar() {
   if (ligado) return;
   ligado = true;
   $('foto').addEventListener('change', aoEscolherFoto);
+  $('arqNota').addEventListener('change', aoEscolherArquivo);
   $('cOk').addEventListener('click', salvarCupom);
   $('cBody').addEventListener('change', e => {
     const li = e.target.closest && e.target.closest('.linha');
@@ -479,7 +569,7 @@ function ligar() {
 export function abrirCupom(url) {
   ligar();
   pararCamera();
-  nota = null; deAgora = false;
+  nota = null; deAgora = false; colado = ''; urlNota = '';
   $('cOk').hidden = true;
   $('cBody').textContent = '';
   abrirFolha('sCupom');

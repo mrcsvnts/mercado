@@ -15,6 +15,7 @@ const { aplicarOp, retratoDaCompra } = await import(pathToFileURL(path.join(AQUI
 const SG = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'sugestao.js')).href);
 const OPS = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'ops.js')).href);
 const UTIL = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'util.js')).href);
+const INI = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'inicio.js')).href);
 
 const PORTA = 5198;
 const BASE = 'http://127.0.0.1:' + PORTA;
@@ -59,6 +60,9 @@ const itensCanon = e => e.itens.map(itemCanon).sort((a, b) => a.ordem - b.ordem 
 const ativCanon = e => (e.atividade || []).map(a => ({ q: a.q, t: a.t, n: a.n }));
 const pendCanon = e => (e.pendentes || []).map(p => ({ url: p.url, chave: p.chave }));
 const ultimaCanon = e => e.ultima ? { data: e.ultima.data, mercado: e.ultima.mercado, total: e.ultima.total, itens: e.ultima.itens, origem: e.ultima.origem } : null;
+// A abertura da lista (quem abriu e o id; a hora não: os relógios são diferentes) e os campos novos da última compra.
+const abCanon = e => (e.abertura ? { id: e.abertura.id, por: e.abertura.por } : null);
+const ultimaMais = e => (e.ultima ? { id: e.ultima.id, por: e.ultima.por, tipo: e.ultima.tipo, resumo: e.ultima.resumo } : null);
 
 function diferencas(a, b) {
   const out = [];
@@ -99,7 +103,9 @@ async function testes() {
     iguais(local.secoes, resp.estado.secoes, 'ordem das seções igual');
     iguais(pendCanon(local), pendCanon(resp.estado), 'cupons pendentes iguais');
     iguais(ativCanon(local), ativCanon(resp.estado), 'atividade igual');
+    iguais(abCanon(local), abCanon(resp.estado), 'abertura da lista igual (id e quem abriu)');
     if (opc.ultima !== false) iguais(ultimaCanon(local), ultimaCanon(resp.estado), 'última compra igual');
+    if (opc.ultima !== false) iguais(ultimaMais(local), ultimaMais(resp.estado), 'id, quem finalizou, tipo e resumo da última compra iguais');
     if (opc.ultima !== false) iguais((local.mercados || []).slice().sort(), (resp.estado.mercados || []).slice().sort(), 'mercados iguais');
     if (opc.avisos != null) ok((resp.avisos || []).length === opc.avisos, nome + ' — ' + opc.avisos + ' aviso(s) do servidor');
     local = resp.estado;   // como o app: o estado do servidor vira a base (uma divergência não contamina os passos seguintes)
@@ -622,12 +628,212 @@ function testesDaSugestao() {
     ok(t('Nome salvo.') === 2800 && t('') === 2800, 'aviso curto fica 2,8 s');
     ok(t(longo) >= 5500 && t(longo) <= 9000, 'aviso comprido fica o tempo de ler (' + t(longo) + ' ms para ' + longo.length + ' letras)');
     ok(t('x'.repeat(500)) === 9000, 'no máximo 9 s');
-    ok(t(longo, null, { ms: 3000 }) === 3000 && t('Feito.', 'Desfazer') === 6000 && t('Feito.', null, { forte: true }) === 6000, 'opc.ms manda; com botão ou forte, pelo menos 6 s');
+    ok(t(longo, null, { ms: 3000 }) === 3000 && t('Feito.', null, { forte: true }) === 6000, 'opc.ms manda; aviso forte, pelo menos 6 s');
+    // Desfazer: curto (4 s), ou 6 s quando a ação é destrutiva (fechar a lista, apagar um item).
+    ok(t('Arroz fica de fora desta vez.', 'Desfazer') === 4000 && UTIL.AVISO_COM_BOTAO === 4000, 'aviso com botão (Desfazer) fica 4 s');
+    ok(t('Lista fechada.', 'Desfazer', { destrutivo: true }) === 6000 && UTIL.AVISO_DESTRUTIVO === 6000, 'Desfazer de ação destrutiva fica 6 s');
+    ok(t('x'.repeat(300), 'Desfazer') === 4000 && t(longo, 'Editar') === 4000, 'texto comprido não estica o aviso com botão');
+    ok(t('Tudo pego!', 'Finalizar compra', { ms: 6000 }) === 6000 && t('Atualização pronta', 'Recarregar', { forte: true }) === 6000, 'com botão, opc.ms e forte continuam mandando');
   }
 
   console.log('\nSugestão: servidor antigo');
   ok(SG.servidorSugere({ hv: 0 }) === true && SG.servidorSugere({ hv: 7 }) === true, 'servidor novo (manda hv): sugestões ligadas');
   ok(SG.servidorSugere({}) === false && SG.servidorSugere({ hv: null }) === false && SG.servidorSugere(null) === false, 'servidor antigo (sem hv): sugestões escondidas');
+}
+
+// Regras da tela inicial (app/js/inicio.js), sem servidor: a lista que não abre sozinha, o resumo da compra e o
+// arquivo da nota antes de ir para o servidor.
+function testesDoInicio() {
+  console.log('\nA lista não abre sozinha (estado "já entrei" por aparelho e por lista)');
+  {
+    const { estouDentro, temAbertura, lerEntrada, cartaoAberta } = INI;
+    const item = (id, qtd, mais) => ({ id, secao: 'Outros', nome: 'Item ' + id, padrao: 1, un: 'un', qtd, pego: false, por: '', quando: null, ordem: Number(id.slice(1)), preco: null, obs: '', falta: false, ...(mais || {}) });
+    const base = { v: 1, aberta: false, modo: 'completa', abertura: null, ultima: null, mercados: [], secoes: ['Outros'], unidades: ['un'], atividade: [], itens: [item('i1', 1), item('i2', 1), item('i3', 1)] };
+    ok(estouDentro(base, 'Ana', null) === false && estouDentro(null, 'Ana', null) === false, 'lista fechada: ninguém está dentro');
+    ok(estouDentro({ ...base, aberta: true }, 'Bia', null) === true && estouDentro({ ...base, aberta: true, abertura: undefined }, 'Bia', null) === true, 'sem "abertura" (servidor antigo, ou lista aberta antes da atualização): entra direto, como sempre foi');
+    const abrir = op('abrirLista');
+    let e = aplicarOp(base, abrir, 'Ana');
+    const idA = OPS.curto(abrir.id);
+    ok(e.abertura && e.abertura.id === idA && idA.length === 8 && e.abertura.por === 'Ana' && temAbertura(e), 'abrir a lista cria a abertura de quem abriu, com id curto da operação');
+    ok(estouDentro(e, 'Ana', null) === true, 'quem criou a lista entra direto');
+    ok(estouDentro(e, 'Bia', null) === false, 'no outro celular a lista NÃO abre sozinha');
+    ok(estouDentro(e, '', null) === false, 'sem nome não entra por engano');
+    const entrou = JSON.stringify({ id: idA, dentro: true });
+    ok(estouDentro(e, 'Bia', entrou) === true && estouDentro(e, 'Bia', lerEntrada(entrou)) === true, 'depois do toque em "Abrir a lista", continua dentro ao reabrir o app (guardado no aparelho)');
+    ok(estouDentro(e, 'Ana', { id: idA, dentro: false }) === false, 'quem abriu e voltou para a tela inicial fica na tela inicial (a lista segue aberta)');
+    ok(lerEntrada('{oi') === null && lerEntrada('{"id":7}') === null && lerEntrada(null) === null && lerEntrada('{"id":""}') === null && estouDentro(e, 'Bia', '{lixo') === false, 'lixo guardado no aparelho é ignorado');
+    // Fechar sem salvar e Desfazer: é a MESMA lista (quem já tinha entrado continua dentro).
+    const fecha = op('fecharLista');
+    let f = aplicarOp(e, fecha, 'Ana');
+    ok(f.aberta === false && f.abertura && f.abertura.id === idA && estouDentro(f, 'Bia', entrou) === false && !temAbertura(f), 'lista fechada: a abertura fica guardada, mas ninguém está "dentro"');
+    f = aplicarOp(f, op('restaurar', { de: fecha.id, modo: 'completa', itens: [] }), 'Ana');
+    ok(f.aberta === true && f.abertura.id === idA && estouDentro(f, 'Bia', entrou) === true, 'Desfazer reabre a mesma lista: quem já tinha entrado continua nela');
+    // Trazer a lista do mês para a compra rápida não é lista nova.
+    const rap = op('abrirLista', { modo: 'rapida' });
+    let r = aplicarOp(base, rap, 'Bia');
+    const idR = OPS.curto(rap.id);
+    r = aplicarOp(r, op('abrirLista', { manter: true }), 'Ana');
+    ok(r.abertura.id === idR && r.abertura.por === 'Bia' && estouDentro(r, 'Ana', { id: idR, dentro: true }), '"Trazer a lista do mês" mantém a mesma abertura');
+    // Finalizar encerra; a lista seguinte é outra e volta a pedir o toque.
+    let g = aplicarOp(e, op('marcar', { item: 'i1', valor: true }), 'Bia');
+    g = aplicarOp(g, op('finalizar', { compra: hex8(), info: { mercado: '', data: '2026-12-05', total: '' } }), 'Bia');
+    ok(g.aberta === false && g.abertura === null, 'finalizar apaga a abertura');
+    const outra = op('abrirLista');
+    g = aplicarOp(g, outra, 'Ana');
+    ok(OPS.curto(outra.id) !== idA && estouDentro(g, 'Bia', entrou) === false && estouDentro(g, 'Ana', entrou) === true, 'lista nova: quem tinha entrado na anterior volta a ver só o cartão; quem abriu entra');
+
+    const c = cartaoAberta({ ...e, itens: Array.from({ length: 34 }, (_, k) => item('i' + (k + 1), 1)) }, 'Bia');
+    ok(c.titulo === 'Ana abriu uma compra do mês' && c.detalhe === '34 itens' && c.botao === 'Abrir a lista' && c.inicial === 'A' && !c.minha, 'cartão: "Ana abriu uma compra do mês · 34 itens", botão "Abrir a lista"', '    veio ' + JSON.stringify(c));
+    const c2 = cartaoAberta({ ...r, itens: [item('i1', 2, { pego: true, por: 'Ana' }), item('i2', 1, { falta: true }), item('i3', 0), item('i4', 1)] }, 'Bia');
+    ok(c2.titulo === 'Sua compra do mês está aberta' && c2.detalhe === '3 itens · 1 já pego · 1 não tinha' && c2.botao === 'Voltar para a lista' && c2.minha && c2.itens === 3 && c2.pegos === 1, 'cartão de quem abriu e saiu: "Sua compra do mês está aberta", só conta o que está na compra', '    veio ' + JSON.stringify(c2));
+    const c3 = cartaoAberta({ ...e, itens: [item('i1', 1, { pego: true, por: 'Ana' })], abertura: { id: 'x', por: '' } }, 'Bia');
+    ok(c3.titulo === 'Alguém abriu uma compra do mês' && c3.detalhe === '1 item · tudo pego' && cartaoAberta({ ...e, itens: [] }, 'Bia').detalhe === 'Ainda sem itens', 'cartão: sem nome vira "Alguém"; lista vazia e tudo pego têm texto próprio');
+  }
+
+  console.log('\nResumo da compra (texto da folha e "já vi")');
+  {
+    const { resumoLimpo, textoDoResumo, resumoPorVer, RESUMO_NOVO_MS } = INI;
+    ok(resumoLimpo(null) === null && resumoLimpo('x') === null && resumoLimpo([]) === null && textoDoResumo({ total: 10 }, 'Ana') === null, 'compra antiga (sem resumo): nada a mostrar');
+    const certo = textoDoResumo({ resumo: { pegos: 34, comPreco: 30, faltou: [], nFaltou: 0, semPegar: [], nSemPegar: 0, quem: { Ana: 20, Bia: 14 } } }, 'Bia');
+    ok(certo.certo && certo.titulo === 'Tudo certo!' && certo.frase === 'Os 34 itens da lista foram pegos.' && certo.pegosTxt === '34 itens pegos' && certo.semPreco === 4, 'tudo certo: título, frase e quantos estão sem preço', '    veio ' + JSON.stringify(certo));
+    ok(JSON.stringify(certo.quem) === JSON.stringify([{ nome: 'Ana', n: 20, eu: false }, { nome: 'Bia', n: 14, eu: true }]) && JSON.stringify(certo.selos) === '[{"t":"Tudo certo","bom":true}]', 'quem pegou vem em ordem, marcando quem sou eu');
+    const nomes = Array.from({ length: 20 }, (_, k) => 'Item ' + (k + 1));
+    const ruim = textoDoResumo({ resumo: { pegos: 10, comPreco: 10, faltou: nomes, nFaltou: 23, semPegar: ['Sal'], nSemPegar: 1, quem: { Ana: 10 } } }, 'Ana');
+    ok(!ruim.certo && ruim.titulo === 'Compra finalizada' && ruim.frase === '23 itens não tinham no mercado e 1 ficou sem pegar.' && ruim.faltou.n === 23 && ruim.faltou.nomes.length === 20 && ruim.faltou.mais === 3 && ruim.semPegar.mais === 0, 'faltou no mercado e ficou sem pegar: contagens inteiras e "e mais 3"', '    veio ' + JSON.stringify([ruim.frase, ruim.faltou.mais]));
+    ok(ruim.quem.length === 0 && JSON.stringify(ruim.selos.map(s => s.t)) === '["23 não tinha","1 sem pegar"]', 'uma pessoa só, e fui eu: não mostra "quem pegou"; selos para a tela inicial');
+    ok(textoDoResumo({ resumo: { pegos: 1, comPreco: 1, faltou: [], nFaltou: 0, semPegar: [], nSemPegar: 0, quem: { Ana: 1 } } }, 'Bia').quem.length === 1, 'uma pessoa só, e foi a outra: mostra');
+    const sujo = resumoLimpo({ pegos: '7', comPreco: 99, faltou: ['<b>Oi</b>', 5, '', null, 'x'.repeat(200)], nFaltou: -3, semPegar: 'não é lista', nSemPegar: 'a', quem: { '<i>': 2, Ana: 'x', Bia: -1 } });
+    ok(sujo.pegos === 7 && sujo.comPreco === 7 && sujo.faltou.length === 2 && sujo.faltou[1].length === 60 && sujo.nFaltou === 2 && sujo.semPegar.length === 0 && sujo.nSemPegar === 0 && JSON.stringify(sujo.quem) === '{"<i>":2}', 'resumo torto (planilha mexida à mão) é conferido campo a campo e não derruba a tela', '    veio ' + JSON.stringify(sujo));
+    // O espelho monta o mesmo resumo que a folha mostra ao finalizar.
+    const it = (id, mais) => ({ id, secao: 'Outros', nome: 'Item ' + id, padrao: 1, un: 'un', qtd: 1, pego: false, por: '', quando: null, ordem: Number(id.slice(1)), preco: null, obs: '', falta: false, ...(mais || {}) });
+    let e = { v: 1, aberta: true, modo: 'rapida', abertura: { id: 'aaaa0000', por: 'Ana', em: 1 }, ultima: null, mercados: [], secoes: ['Outros'], unidades: ['un'], atividade: [],
+      itens: [it('i1', { pego: true, por: 'Ana', preco: 5 }), it('i2', { pego: true, por: 'Bia' }), it('i3', { falta: true }), it('i4'), it('i5', { qtd: 0 })] };
+    const compra = hex8();
+    e = aplicarOp(e, op('finalizar', { compra, info: { mercado: 'Mercado X', data: '2026-12-05', total: '' } }), 'Bia');
+    const u = e.ultima, t = textoDoResumo(u, 'Bia');
+    ok(u.id === compra && u.por === 'Bia' && u.tipo === 'rapida' && u.total === 5 && t && !t.certo && t.pegos === 2 && t.semPreco === 1 && t.faltou.nomes[0] === 'Item i3' && t.semPegar.nomes[0] === 'Item i4' && t.quem.length === 2, 'finalizar no aparelho já deixa o resumo pronto para a folha (pegos, não tinha, sem pegar, quem)', '    veio ' + JSON.stringify(u));
+    const agora = u.em + 60000;
+    ok(resumoPorVer(u, '', agora) === true && resumoPorVer(u, 'outra', agora) === true, 'resumo de compra que acabou de acontecer e que este aparelho não viu: abre');
+    ok(resumoPorVer(u, compra, agora) === false, 'já visto neste aparelho: não abre de novo');
+    ok(resumoPorVer(u, '', u.em + RESUMO_NOVO_MS + 1) === false, 'primeiro uso com compra velha (mais de 12 h): não pula na tela');
+    ok(resumoPorVer({ ...u, resumo: undefined }, '', agora) === false && resumoPorVer({ ...u, id: '' }, '', agora) === false && resumoPorVer({ ...u, em: null }, '', agora) === false && resumoPorVer(null, '', agora) === false, 'servidor antigo (sem id, sem resumo ou sem hora): nada abre sozinho');
+    // Excluir a última compra faz a anterior voltar a ser "a última": ela já foi vista (é mais antiga), não pula de novo.
+    const { lerVisto } = INI;
+    const A = { ...u, id: 'compraA', em: u.em }, B = { ...u, id: 'compraB', em: u.em + 600000 }, depois = B.em + 60000;
+    const vistoB = JSON.stringify({ id: B.id, em: B.em });
+    ok(resumoPorVer(A, vistoB, depois) === false, 'excluída a compra B, a compra A (anterior, já vista) não abre o resumo de novo');
+    ok(resumoPorVer(B, JSON.stringify({ id: A.id, em: A.em }), depois) === true && resumoPorVer(B, vistoB, depois) === false, 'compra mais nova que a última vista abre; a mesma não');
+    ok(resumoPorVer({ ...A, id: 'cupomC', em: B.em + 1000 }, vistoB, depois) === true && resumoPorVer(A, { id: B.id, em: B.em }, depois) === false, 'vale a hora da compra, guardada junto com o id (texto ou objeto)');
+    ok(JSON.stringify(lerVisto('abc')) === '{"id":"abc","em":0}' && JSON.stringify(lerVisto(vistoB)) === vistoB && lerVisto('') === null && lerVisto(null) === null && lerVisto('{lixo') === null && lerVisto('{"id":7}') === null && lerVisto({ id: 'x', em: 'y' }).em === 0,
+      '"já vi" guardado: id com a hora; só o id (texto puro) também serve; lixo é ignorado');
+
+    // "Tudo pego! · Finalizar compra": uma vez por lista aberta.
+    const { ofereceFinalizar, entradaDeDono } = INI;
+    ok(ofereceFinalizar({ on: 3, nt: 0, tot: 3 }, false, 'ab1', '') === true && ofereceFinalizar({ on: 2, nt: 1, tot: 3 }, false, 'ab1', '') === true, 'último item marcado (contando os "não tinha"): oferece finalizar');
+    ok(ofereceFinalizar({ on: 3, nt: 0, tot: 3 }, false, 'ab1', 'ab1') === false && ofereceFinalizar({ on: 3, nt: 0, tot: 3 }, true, '', '1') === false, 'desmarcar e marcar de novo na mesma lista não repete o aviso (com ou sem id de abertura)');
+    ok(ofereceFinalizar({ on: 3, nt: 0, tot: 3 }, false, 'ab2', 'ab1') === true, 'lista nova: avisa de novo');
+    ok(ofereceFinalizar({ on: 2, nt: 0, tot: 3 }, false, 'ab1', '') === false && ofereceFinalizar({ on: 0, nt: 3, tot: 3 }, false, 'ab1', '') === false && ofereceFinalizar({ on: 0, nt: 0, tot: 0 }, false, 'ab1', '') === false && ofereceFinalizar(null, false, 'ab1', '') === false,
+      'ainda falta item, nada pego ou lista vazia: não oferece');
+    ok(ofereceFinalizar({ on: 1, nt: 0, tot: 1 }, true, 'ab1', '') === false && ofereceFinalizar({ on: 2, nt: 0, tot: 2 }, true, 'ab1', '') === true && ofereceFinalizar({ on: 1, nt: 0, tot: 1 }, false, 'ab1', '') === true,
+      'compra rápida (põe e marca um de cada vez): com um item só não oferece; a partir do segundo, uma vez');
+
+    // O aviso só fica enquanto for verdade, e só diz "Tudo pego!" quando tudo foi pego mesmo.
+    const { nadaAPegar, textoTudoPego, avisoNotaCortada } = INI;
+    ok(nadaAPegar({ on: 3, nt: 0, tot: 3 }) === true && nadaAPegar({ on: 1, nt: 1, tot: 2 }) === true, 'tudo pego (ou pego + "não tinha"): o aviso pode ficar na tela');
+    ok(nadaAPegar({ on: 2, nt: 0, tot: 3 }) === false && nadaAPegar({ on: 3, nt: 0, tot: 4 }) === false && nadaAPegar({ on: 1, nt: 0, tot: 2 }) === false && nadaAPegar({ on: 0, nt: 2, tot: 2 }) === false && nadaAPegar({ on: 0, nt: 0, tot: 0 }) === false && nadaAPegar(null) === false,
+      'desmarcou um item, desfez um "não tinha", entrou item novo ou a lista esvaziou: o aviso "Finalizar compra" sai da tela');
+    ok(textoTudoPego({ on: 3, nt: 0, tot: 3 }) === 'Tudo pego!' && textoTudoPego(null) === 'Tudo pego!', 'tudo pego de verdade: "Tudo pego!"');
+    ok(textoTudoPego({ on: 1, nt: 1, tot: 2 }) === 'Nada mais a pegar' && textoTudoPego({ on: 5, nt: 3, tot: 8 }) === 'Nada mais a pegar', 'com item que não tinha no mercado o aviso não diz "Tudo pego!"', '    veio ' + textoTudoPego({ on: 1, nt: 1, tot: 2 }));
+    {
+      const fonte = fs.readFileSync(path.join(AQUI, '..', 'app', 'js', 'ui-lista.js'), 'utf8');
+      ok(fonte.includes('if (avisoTudo && !nadaAPegar(c)) tiraAvisoTudo()') && fonte.includes("toast(textoTudoPego(c), 'Finalizar compra'") && !fonte.includes("toast('Tudo pego!'"), 'a lista confere o aviso a cada vez que redesenha e usa o texto calculado');
+    }
+    // Nota com mais produtos do que o app lê: a conferência avisa.
+    ok(avisoNotaCortada({ cortados: 50, linhas: new Array(300).fill({}) }) === 'Nota muito grande: o app leu os primeiros 300 produtos e 50 ficaram de fora. O total é o da nota inteira, então não bate com a soma dos produtos abaixo.', 'nota cortada: frase diz quantos foram lidos e quantos ficaram de fora');
+    ok(/e 1 ficou de fora/.test(avisoNotaCortada({ cortados: 1, linhas: [{}] })) && avisoNotaCortada({ linhas: [{}] }) === '' && avisoNotaCortada({ cortados: 0, linhas: [{}] }) === '' && avisoNotaCortada({ cortados: 'x', linhas: [{}] }) === '' && avisoNotaCortada({ cortados: -3, linhas: [{}] }) === '' && avisoNotaCortada(null) === '',
+      'nota normal, servidor antigo (sem o campo) ou valor torto: sem aviso');
+
+    // Quem abriu entra direto e o aparelho já anota: corrigir o próprio nome depois não devolve à tela inicial.
+    const casa = { aberta: true, modo: 'rapida', abertura: { id: 'casa0001', por: 'Carla', em: 1 }, itens: [] };
+    ok(entradaDeDono(casa, 'Carla', null) === 'casa0001' && entradaDeDono(casa, 'Carla', '{"id":"outra","dentro":false}') === 'casa0001', 'quem abriu (inclusive a lista que nasce com a casa) e ainda não tem nada anotado: anota a entrada');
+    ok(entradaDeDono(casa, 'Bia', null) === '' && entradaDeDono(casa, '', null) === '' && entradaDeDono({ ...casa, aberta: false }, 'Carla', null) === '' && entradaDeDono({ aberta: true }, 'Carla', null) === '',
+      'lista de outra pessoa, sem nome, lista fechada ou servidor antigo: nada a anotar');
+    ok(entradaDeDono(casa, 'Carla', { id: 'casa0001', dentro: false }) === '' && entradaDeDono(casa, 'Carla', { id: 'casa0001', dentro: true }) === '', 'o que o aparelho já decidiu nesta lista (entrou, ou voltou para a tela inicial) não é mexido');
+    const anotado = JSON.stringify({ id: entradaDeDono(casa, 'Carla', null), dentro: true });
+    ok(INI.estouDentro(casa, 'Carlinha', null) === false && INI.estouDentro(casa, 'Carlinha', anotado) === true, 'com a entrada anotada, trocar o nome para "Carlinha" não tira a pessoa da própria lista (sem a anotação, tiraria)');
+
+    // Arquivo estragado escolhido em "Importar arquivo da nota": a tela não trava.
+    {
+      const t0 = Date.now();
+      const r1 = INI.prepararNota('<b>' + '<a '.repeat(700000)), r2 = INI.prepararNota('<infNFe>' + '<imposto>'.repeat(250000)), r3 = INI.prepararNota('<b>' + '<!--'.repeat(500000));
+      ok(Date.now() - t0 < 3000 && [r1, r2, r3].every(r => r.ok === false && r.erro === INI.MSG_NOTA_GRANDE), 'arquivo estragado de 2.000.000 de letras (tags que abrem e não fecham): recusado como "grande demais" sem demora (' + (Date.now() - t0) + ' ms)');
+    }
+  }
+
+  console.log('\nArquivo da nota: o que o app confere antes de mandar');
+  {
+    const { prepararNota, textoDoArquivo, erroDaNota, MSG_NOTA_GRANDE, MSG_NOTA_VAZIA } = INI;
+    const xml = fs.readFileSync(path.join(AQUI, 'nfce-exemplo.xml'), 'utf8');
+    const p = prepararNota(xml);
+    ok(p.ok && p.conteudo.length < xml.length && /<xProd>ARROZ BRANCO TIPO 1 5KG<\/xProd>/.test(p.conteudo) && !/<imposto|<enderEmit|<!--/.test(p.conteudo) && /<vNF>96\.60<\/vNF>/.test(p.conteudo), 'XML de exemplo: sai enxuto (sem impostos, endereço e comentários) e com os produtos e o total', '    ' + xml.length + ' → ' + (p.conteudo || '').length);
+    ok(prepararNota('').erro === MSG_NOTA_VAZIA && prepararNota('   \n ').erro === MSG_NOTA_VAZIA && prepararNota(null).erro === MSG_NOTA_VAZIA, 'vazio: pede o arquivo ou o texto');
+    ok(/PDF/.test(prepararNota('%PDF-1.7\n1 0 obj').erro || ''), 'PDF escolhido por engano: explica que o app não lê PDF');
+    ok(prepararNota('PK\u0003\u0004abc').ok === false && prepararNota('abc\u0000\u0000def').ok === false, 'arquivo binário (zip, imagem) não vai para o servidor');
+    ok(prepararNota('x'.repeat(OPS.MAX_NOTA_LETRAS + 1)).erro === MSG_NOTA_GRANDE, 'acima de 190.000 letras depois de enxugar: avisa no app, sem gastar o pedido');
+    const aspas = prepararNota('"'.repeat(120000));
+    ok(aspas.ok === false && aspas.erro === MSG_NOTA_GRANDE, 'texto que cabe em letras mas estoura o pedido (200.000) depois de escapado: avisa no app');
+    const grande = '<html><head><style>' + 'a{color:red}'.repeat(30000) + '</style><script>' + 'var x=1;'.repeat(30000) + '</script></head><body><table><tr class="l" style="x" onclick="y()"><td>ARROZ</td></tr></table></body></html>';
+    const pg = prepararNota(grande);
+    ok(grande.length > 400000 && pg.ok && pg.conteudo.length < 200 && /<tr class="l"><td>ARROZ<\/td>/.test(pg.conteudo) && !/onclick|style|script/.test(pg.conteudo), 'página salva de 600 mil letras: scripts, estilos e atributos saem e ela cabe no pedido', '    ficou com ' + (pg.conteudo || '').length);
+    const comEntidade = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><nfeProc><NFe><infNFe Id="NFe1"><det><prod><xProd>&e;</xProd></prod></det></infNFe></NFe></nfeProc>';
+    ok(prepararNota(comEntidade).ok === true && /<!DOCTYPE/.test(prepararNota(comEntidade).conteudo), 'o app não interpreta o XML (é só texto): DOCTYPE e entidades seguem como estão para o servidor recusar');
+    // Bytes → texto
+    const enc = new TextEncoder();
+    ok(textoDoArquivo(enc.encode('<xProd>FEIJÃO PRETO</xProd>')) === '<xProd>FEIJÃO PRETO</xProd>', 'arquivo em UTF-8 (o XML da SEFAZ)');
+    const comMarca = new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('<a>é</a>')]);
+    ok(prepararNota(textoDoArquivo(comMarca)).conteudo === '<a>é</a>', 'marca de ordem de bytes (BOM) no começo do arquivo não atrapalha');
+    ok(textoDoArquivo(new Uint8Array([0x41, 0xc7, 0xda, 0x43, 0x41, 0x52])) === 'AÇÚCAR', 'página salva em Windows-1252 (acentos de um byte) é lida com os acentos certos');
+    const u16 = new Uint8Array([0xff, 0xfe, 0x50, 0x00, 0xc3, 0x00, 0x4f, 0x00]);
+    ok(textoDoArquivo(u16) === 'PÃO' && textoDoArquivo(u16.buffer) === 'PÃO' && textoDoArquivo(new Uint8Array(0)) === '', 'UTF-16 com marca, ArrayBuffer e arquivo vazio');
+    // Mensagens de erro da leitura
+    const er = (codigo, message) => Object.assign(new Error(message), { codigo });
+    ok(/servidor da lista ainda não sabe/.test(erroDaNota(er('erro', 'Atualize o app: ele pediu algo que o servidor não conhece.'))), 'servidor antigo (não conhece "lerNota"): mensagem própria, sem mandar "atualizar o app"');
+    ok(erroDaNota(er('nota', 'Não achei os produtos nesse arquivo.')) === 'Não achei os produtos nesse arquivo.' && /Sem internet/.test(erroDaNota(er('rede', 'x'))) && erroDaNota(er('erro', 'Pedido grande demais.')) === MSG_NOTA_GRANDE && /demorando/.test(erroDaNota(er('demora', 'x'))), 'erro do servidor passa como veio; sem internet, demora e pedido grande têm frase própria');
+  }
+}
+
+// A nota por arquivo de ponta a ponta: o que o app prepara (inicio.js) é lido pelo servidor (ação 'lerNota') e dá a
+// mesma nota da consulta pelo QR; depois segue o confirmarCupom de sempre.
+async function testesDaNota() {
+  console.log('\nNota por arquivo: do aparelho ao servidor');
+  const xml = fs.readFileSync(path.join(AQUI, 'nfce-exemplo.xml'));
+  const CHAVE = '26261211222333000181650010000123451123456780';
+  const p = INI.prepararNota(INI.textoDoArquivo(new Uint8Array(xml)));
+  let r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: p.conteudo });
+  ok(r.ok === true && r.nota && r.nota.origem === 'arquivo' && r.nota.url === '' && r.nota.chave === CHAVE, 'o XML de exemplo, preparado pelo app, é lido pelo servidor (chave, origem "arquivo")', '    ' + JSON.stringify(r).slice(0, 300));
+  const n = r.nota || { linhas: [] };
+  ok(n.linhas.length === 7 && n.total === 96.6 && n.data === '2026-12-01' && /exemplo/i.test(n.mercado) && n.linhas[0].nomeCupom === 'ARROZ BRANCO TIPO 1 5KG' && n.linhas[0].unit === 27.9 && n.linhas[1].qtd === 2 && n.linhas[1].total === 14.98, '7 produtos (o repetido vem somado), total 96,60, data e mercado certos', '    veio ' + JSON.stringify([n.linhas.length, n.total, n.data, n.mercado, n.linhas.slice(0, 2)]));
+  const q = await api({ acao: 'lerCupom', quem: 'Ana', url: 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + CHAVE + '|2|1|1|ABCDEF' });
+  const canon = x => JSON.stringify((x.linhas || []).map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total, l.itemId, l.secao, l.nomeNovo, l.unApp]));
+  ok(q.ok === true && canon(q.nota) === canon(n) && q.nota.total === n.total && q.nota.mercado === n.mercado && q.nota.chave === n.chave, 'é a mesma nota que a consulta pelo QR devolve (produtos, casamento com a lista, total, mercado, chave)', '    QR ' + JSON.stringify([q.nota && [q.nota.total, q.nota.mercado, q.nota.data, q.nota.chave], [n.total, n.mercado, n.data, n.chave], canon(q.nota || {}) === canon(n)]));
+  // O arquivo inteiro, sem enxugar, dá a mesma nota.
+  const cru = await api({ acao: 'lerNota', quem: 'Ana', conteudo: xml.toString('utf8') });
+  ok(cru.ok === true && canon(cru.nota) === canon(n), 'enxugar no app não muda o que o servidor entende');
+  // Conteúdo hostil: o app manda como texto e o servidor recusa.
+  const mal = INI.prepararNota('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>' + xml.toString('utf8').replace(/^<\?xml[^>]*>/, ''));
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: mal.conteudo });
+  ok(mal.ok && r.ok === false && r.codigo === 'nota' && INI.erroDaNota(Object.assign(new Error(r.erro), { codigo: r.codigo })) === r.erro, 'XML com DOCTYPE/ENTITY: recusado pelo servidor com código "nota", e a frase dele vai para a tela', '    ' + JSON.stringify(r).slice(0, 200));
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: INI.prepararNota('Oi, tudo bem? Isto não é uma nota.').conteudo });
+  ok(r.ok === false && r.codigo === 'nota' && /produtos/.test(r.erro), 'texto que não é nota: "Não achei os produtos…"');
+  // Daí em diante é o fluxo de sempre: confirmar grava a compra e a mesma nota vira duplicata.
+  const decisoes = n.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: 'so' }));
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: { chave: n.chave, data: n.data, mercado: n.mercado, total: n.total, url: n.url }, decisoes, opc: { substituirId: '', atualizarPadrao: false, soHistorico: !!n.antiga, tipo: 'rapida' } });
+  const hn = await api({ acao: 'historico', quem: 'Ana' });
+  const cn = (hn.compras || []).find(c => c.origem === 'cupom' && c.total === 96.6 && c.data === n.data);
+  ok(r.ok === true && !!r.estado && !!cn && cn.itens === 7, 'confirmar a nota importada grava a compra no histórico, como cupom', '    ' + JSON.stringify([r.ok, cn, (hn.compras || []).length]).slice(0, 400));
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: p.conteudo });
+  ok(r.ok === true && r.nota.jaImportado === true, 'importar o mesmo arquivo de novo: o app mostra "já está no histórico" (duplicata pela chave)');
+  r = await api({ acao: 'excluirTudo', quem: 'Ana' }).catch(() => null);
 }
 
 // O motor (app/js/store.js) de verdade, com o mínimo de navegador de mentira, contra o servidor local.
@@ -746,7 +952,72 @@ async function testesDoMotor() {
     ok(st3.S.carregado && st3.S.base.casa === null && st3.S.base.hv != null && st3.S.base.sabeModo === true && st3.S.base.v === g3.v, '(preparo: estado guardado pelo app anterior, com hv e sem casa, na versão do servidor)');
     st3.iniciar();
     ok(await ate(() => !!st3.S.base.casa, 5000) && st3.S.base.casa.id === '0' && st3.S.base.pessoas.length > 0, 'a casa (nome da lista e pessoas) chega na primeira sincronia, sem ninguém mexer na lista', '    veio ' + JSON.stringify([st3.S.base.casa, st3.S.base.pessoas]));
+
+    console.log('\nAbertura da lista e resumo, pelo motor');
+    ok(st3.S.base.sabeAbertura === true && 'abertura' in st3.S.base, 'o motor guarda a abertura e sabe que o servidor a conhece');
+    if (st3.S.estado.aberta !== false) { st3.enviar({ t: 'fecharLista' }); await ate(() => st3.pendentes() === 0, 5000); }
+    const abre = st3.enviar({ t: 'abrirLista' });
+    const ab0 = st3.S.estado.abertura;
+    ok(ab0 && ab0.id === OPS.curto(abre.id) && ab0.por === st3.eu(), 'abrir a lista: na hora, a tela já sabe o id da abertura e que fui eu');
+    ok(INI.estouDentro(st3.S.estado, st3.eu(), null) === true && INI.estouDentro(st3.S.estado, 'Bia', null) === false, 'eu entro direto; no celular da Bia aparece só o cartão');
+    await ate(() => st3.pendentes() === 0, 5000);
+    ok(st3.S.base.abertura && st3.S.base.abertura.id === OPS.curto(abre.id) && st3.S.base.abertura.por === st3.eu(), 'o servidor confirma a mesma abertura (mesmo id)');
+    ok(JSON.parse(mem.get('mercado:estado')).abertura.id === OPS.curto(abre.id) && JSON.parse(mem.get('mercado:estado')).sabeAbertura === true, 'e ela fica guardada no aparelho (ao reabrir o app a decisão é imediata)');
+    // A Bia abre outra lista por cima (lista nova): eu deixo de estar "dentro" pela regra de quem abriu.
+    const abreBia = op('abrirLista', { modo: 'rapida' });
+    await api({ acao: 'sync', quem: 'Bia', v: 0, ops: [op('fecharLista'), abreBia] });
+    ok(await ate(() => st3.S.base.abertura && st3.S.base.abertura.id === OPS.curto(abreBia.id), 8000), 'a lista nova da Bia chega com outra abertura');
+    const euEntrei = { id: OPS.curto(abre.id), dentro: true };
+    ok(INI.estouDentro(st3.S.estado, st3.eu(), euEntrei) === false && INI.cartaoAberta(st3.S.estado, st3.eu()).titulo === 'Bia abriu uma compra rápida', 'lista nova aberta pela Bia: volto a ver só o cartão "Bia abriu uma compra rápida"');
+    // Finalizar: o resumo sai na hora e o servidor devolve o mesmo.
+    const tres = st3.S.estado.itens.slice(0, 3);
+    tres.forEach(i => st3.enviar({ t: 'ajustar', item: i.id, qtd: 1 }));
+    st3.enviar({ t: 'marcar', item: tres[0].id, valor: true });
+    st3.enviar({ t: 'falta', item: tres[1].id, valor: true });
+    const compra = hex8();
+    st3.enviar({ t: 'finalizar', compra, info: { mercado: 'Mercado do Teste', data: '2026-12-05', total: '' } });
+    const u = st3.S.estado.ultima;
+    const tx = INI.textoDoResumo(u, st3.eu());
+    ok(u && u.id === compra && st3.S.estado.abertura === null && tx && !tx.certo && tx.pegos === 1 && tx.faltou.n === 1 && tx.semPegar.n === 1 && tx.faltou.nomes[0] === tres[1].nome, 'finalizar: o resumo (1 pego, 1 não tinha, 1 sem pegar) existe na hora, antes da resposta do servidor', '    veio ' + JSON.stringify(u && u.resumo));
+    await ate(() => st3.pendentes() === 0, 8000);
+    const ub = st3.S.base.ultima;
+    ok(ub && ub.id === compra && ub.por === st3.eu() && ub.tipo === 'rapida' && JSON.stringify(INI.resumoLimpo(ub.resumo)) === JSON.stringify(INI.resumoLimpo(u.resumo)), 'o servidor devolve a mesma compra (id) com o mesmo resumo: é o que o outro celular mostra', '    servidor ' + JSON.stringify(ub));
+    ok(INI.resumoPorVer(ub, '', Date.now()) === true && INI.resumoPorVer(ub, compra, Date.now()) === false, 'no outro celular o resumo abre uma vez; em quem finalizou (já viu) não abre de novo');
+    const hist = await api({ acao: 'historico', quem: 'Ana' });
+    const ch = (hist.compras || []).find(c => String(c.id) === compra);
+    ok(ch && JSON.stringify(INI.resumoLimpo(ch.resumo)) === JSON.stringify(INI.resumoLimpo(ub.resumo)), 'o histórico guarda o resumo da compra (fica acessível depois)');
+
+    // Consulta automática bloqueada pela SEFAZ: o erro chega ao app com o motivo e com "importar".
+    const A3 = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'api.js')).href);
+    let erroB = null;
+    try { await A3.chamar('lerCupom', { url: 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=26261211222333000181650010000777771777777770|2|1|1|X&sefaz=bloqueio' }); } catch (e) { erroB = e; }
+    ok(erroB && erroB.codigo === 'erro' && erroB.motivo === 'bloqueio' && erroB.importar === true && /Importar arquivo da nota/.test(erroB.message), 'SEFAZ pediu "não sou um robô": o erro traz motivo "bloqueio", importar = true e cita o botão "Importar arquivo da nota"', '    veio ' + JSON.stringify(erroB && [erroB.codigo, erroB.motivo, erroB.importar, erroB.message]));
+    let erroF = null;
+    try { await A3.chamar('lerCupom', { url: 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=26261211222333000181650010000777781777777780|2|1|1|X&sefaz=fora' }); } catch (e) { erroF = e; }
+    ok(erroF && erroF.motivo === 'fora' && erroF.importar === true, 'SEFAZ fora do ar: motivo "fora", também oferece importar');
+    let erroL = null;
+    try { await A3.chamar('lerCupom', { url: 'https://exemplo.invalid/nota' }); } catch (e) { erroL = e; }
+    ok(erroL && erroL.motivo === undefined && erroL.importar === undefined, 'link que não é da SEFAZ: sem motivo e sem oferecer importar');
+    // E a nota por arquivo, pelo caminho do app (chave da lista, quem, versão).
+    const lida = await A3.chamar('lerNota', { conteudo: INI.prepararNota(fs.readFileSync(path.join(AQUI, 'nfce-exemplo.xml'), 'utf8')).conteudo });
+    ok(lida.ok === true && lida.nota.linhas.length === 7 && lida.nota.origem === 'arquivo', 'chamar("lerNota") pelo app devolve a nota pronta para a conferência');
+
+    // App novo abrindo com o estado guardado pelo app anterior (sem "abertura"): pede o estado inteiro uma vez.
+    const g4 = JSON.parse(mem.get('mercado:estado'));
+    delete g4.abertura; delete g4.sabeAbertura; g4.v = (await api({ acao: 'ping', quem: 'Ana' })).v;
     st3.sair();
+    mem.set('mercado:conexao', JSON.stringify({ u: '/api', k: 'dev' }));
+    mem.set('mercado:estado', JSON.stringify(g4)); mem.set('mercado:fila', '[]');
+    A3.fixarAtiva();
+    const st4 = await import(pathToFileURL(path.join(AQUI, '..', 'app', 'js', 'store.js')).href + '?abertura=4');
+    ok(st4.S.carregado && st4.S.base.sabeAbertura === false && st4.S.base.abertura === null && st4.S.base.v === g4.v, '(preparo: estado guardado pelo app anterior, sem abertura, na versão do servidor)');
+    ok(INI.estouDentro({ ...st4.S.base, aberta: true }, 'Bia', null) === true, 'enquanto o servidor não conta de quem é a lista, o app entra direto (como antes)');
+    st4.iniciar();
+    ok(await ate(() => st4.S.base.sabeAbertura === true, 5000), 'a abertura chega na primeira sincronia, sem ninguém mexer na lista');
+    // Estado de servidor antigo (sem o campo): sabeAbertura fica falso e nada quebra.
+    st4.substituirEstado({ ...st4.S.base, v: st4.S.base.v + 1000, abertura: undefined, sabeAbertura: undefined, ultima: { data: '2026-12-01', mercado: 'X', total: 10, itens: 2, origem: 'app' } });
+    ok(st4.S.base.sabeAbertura === false && st4.S.base.abertura === null && INI.textoDoResumo(st4.S.base.ultima, 'Ana') === null && INI.resumoPorVer(st4.S.base.ultima, '', Date.now()) === false, 'servidor antigo: sem abertura e sem resumo, o app segue como antes (entra direto, nada abre sozinho)');
+    st4.sair();
   } finally { globalThis.fetch = fetchReal; }
 }
 
@@ -1055,7 +1326,9 @@ let servidor = null;
 try {
   servidor = await sobeServidor();
   testesDaSugestao();
+  testesDoInicio();
   await testes();
+  await testesDaNota();
   await testesDoMotor();
   await testesDasListas();
 } catch (e) {

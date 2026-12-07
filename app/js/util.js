@@ -1,6 +1,6 @@
 // Utilidades compartilhadas por todos os módulos: formatação, toast, folhas, confirmação.
 
-export const VERSAO = '8.0.0';
+export const VERSAO = '8.1.0';
 
 export const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 export const SEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -128,30 +128,51 @@ export function vibrar(ms) {
 let tToast = 0, comDesfazer = false, tEspera = null;
 // Um aviso simples não derruba um toast que ainda mostra um botão (Desfazer): espera ele sair.
 function soltaEspera() { comDesfazer = false; if (tEspera) { const a = tEspera; tEspera = null; toast(...a); } }
-// toast(texto, acao?, fn?, opc?) — opc: {forte:true} destaca (conflito), {fixo:true} não some sozinho, {ms}
+// toast(texto, acao?, fn?, opc?) — opc: {forte:true} destaca (conflito), {fixo:true} não some sozinho, {ms},
+// {destrutivo:true} o botão desfaz algo que se perde (fechar a lista, apagar um item).
 // Quanto tempo um aviso fica na tela: o curto ("Nome salvo.") some em 2,8 s; o comprido fica o tempo de ler
-// (até 9 s). Com botão ou 'forte', 6 s; opc.ms manda.
+// (até 9 s); 'forte', pelo menos 6 s. Com botão (Desfazer, Editar) são 4 s, ou 6 s quando é 'destrutivo'. opc.ms manda.
+export const AVISO_COM_BOTAO = 4000, AVISO_DESTRUTIVO = 6000;
 export function tempoDoAviso(texto, acao, opc = {}) {
   if (opc.ms) return opc.ms;
+  if (acao) return opc.destrutivo || opc.forte ? AVISO_DESTRUTIVO : AVISO_COM_BOTAO;
   const ler = Math.min(9000, Math.max(2800, 1200 + 65 * String(texto == null ? '' : texto).length));
-  return opc.forte || acao ? Math.max(6000, ler) : ler;
+  return opc.forte ? Math.max(6000, ler) : ler;
 }
 export function toast(texto, acao, fn, opc = {}) {
   const m = $('toast'); if (!m) return;
   if (!acao && comDesfazer && !m.hidden) { tEspera = [texto, acao, fn, opc]; return; }
   comDesfazer = !!acao && !opc.fixo;
-  m.textContent = String(texto == null ? '' : texto);
-  m.className = 'toast' + (opc.forte ? ' forte' : '');
+  // O texto vai num <span> próprio: com botão, o aviso é de uma linha só (o CSS corta o que não couber com "…").
+  m.textContent = '';
+  const s = document.createElement('span');
+  s.className = 'toast-t'; s.textContent = String(texto == null ? '' : texto);
+  m.appendChild(s);
+  m.className = 'toast' + (opc.forte ? ' forte' : '') + (acao ? ' acao' : '');
+  clearTimeout(tToast);
+  const some = () => { m.hidden = true; soltaEspera(); };
+  const arma = ms => { clearTimeout(tToast); if (!opc.fixo) tToast = setTimeout(some, ms); };
+  m.onpointerenter = m.onpointerleave = m.onfocusin = m.onfocusout = null;
   if (acao) {
     const b = document.createElement('button');
     b.type = 'button'; b.textContent = acao;
     // A ação pode abrir outro toast com botão; o aviso que esperava só entra depois (e volta a esperar, se for o caso).
     b.onclick = () => { m.hidden = true; clearTimeout(tToast); comDesfazer = false; const a = tEspera; tEspera = null; if (fn) fn(); if (a) toast(...a); };
     m.appendChild(b);
+    // Com o dedo, o mouse ou o foco do teclado em cima do aviso, o tempo para; ao sair, ele ainda fica 2 s.
+    if (!opc.fixo) {
+      m.onpointerenter = m.onfocusin = () => clearTimeout(tToast);
+      m.onpointerleave = m.onfocusout = () => { if (!m.hidden) arma(2000); };
+    }
   }
   m.hidden = false;
-  clearTimeout(tToast);
-  if (!opc.fixo) tToast = setTimeout(() => { m.hidden = true; soltaEspera(); }, tempoDoAviso(texto, acao, opc));
+  arma(tempoDoAviso(texto, acao, opc));
+}
+// Tira da tela o aviso que perdeu o sentido (ex.: "Tudo pego! · Finalizar compra" depois de a compra ser finalizada
+// por outro caminho). O aviso que esperava a vez entra em seguida.
+export function fecharAviso() {
+  const m = $('toast'); if (!m || m.hidden) return;
+  clearTimeout(tToast); m.hidden = true; soltaEspera();
 }
 export function erro(e) { toast((e && e.message) || 'Não deu certo. Tente de novo.'); }
 

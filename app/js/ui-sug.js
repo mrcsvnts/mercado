@@ -73,7 +73,8 @@ export function renderSugCard(est, quieto) {
   let h = '';
   if (R && compraDoMes(est)) {
     if (R.nivel === 'aprendendo') {
-      if (!quieto) h = `<p class="note sug-nota">As quantidades são as de costume. ${temFuro(R) ? esc(furoTxt(R)) + ': com ele o app consegue sugerir as quantidades.' : 'O app ainda está aprendendo o que a casa gasta: ' + esc(aprendeu(R)) + '.'} <button type="button" class="lk-mini" id="sgAntigo">Subir cupom antigo</button></p>`;
+      // Uma linha só, discreta (a mesma da tela inicial); o caminho para subir cupom antigo continua ao lado.
+      if (!quieto) h = `<p class="ini-nota sug-nota num">${esc(linhaDaSugestao(R))} <button type="button" class="lk-mini" id="sgAntigo">Subir cupom antigo</button></p>`;
     } else {
       const l = validas(est), mud = l.filter(s => s.tipo === 'mais' || s.tipo === 'menos').length;
       if (l.length && !dispensada()) {
@@ -87,20 +88,22 @@ export function renderSugCard(est, quieto) {
   if ($('sgAntigo')) $('sgAntigo').onclick = () => abrirCupom();
 }
 
-/* ---------- lista fechada: quanto falta aprender, ou quanto deve dar a próxima ---------- */
-export function notaFechada() {
-  const R = sugestaoAtual();
+/* ---------- tela inicial: uma linha discreta (quanto falta aprender, ou quanto deve dar a próxima) ---------- */
+// O texto dessa linha, sem HTML ('' = nada a dizer). A explicação comprida fica na folha "Sugestões" e na do item.
+export function linhaDaSugestao(R) {
   if (!R) return '';
   if (R.nivel === 'aprendendo') {
-    return `<div class="warn sug-aprende">${temFuro(R)
-      ? `${esc(furoTxt(R))}. Com ele o app consegue sugerir as quantidades.`
-      : `O app está aprendendo o que vocês compram: ${esc(aprendeu(R))}. Com ${MIN_MES} ele começa a sugerir as quantidades. Os cupons dos meses passados também contam.`}`
-      + '<button type="button" class="lk-mini" data-antigo>Subir cupom antigo</button></div>';
+    return temFuro(R) ? 'Falta o cupom de um mês para o app sugerir as quantidades.'
+      : `Aprendendo as quantidades da casa: ${R.nMes} de ${MIN_MES} compras do mês.`;
   }
   const g = R.gasto, partes = [];
-  if (R.diasDesde != null) partes.push(`Faz ${plural(R.diasDesde, 'dia', 'dias')} da última compra do mês; vocês costumam ir a cada ${R.intervalo}.`);
-  if (estimativaVale(g)) partes.push(`Pelos preços guardados, a próxima deve dar uns ${brl(g.sugerido)}${g.semPreco ? ' (' + semPrecoTxt(g) + ')' : ''}.`);
-  return partes.length ? `<p class="note sug-nota">${esc(partes.join(' '))}</p>` : '';
+  if (R.diasDesde != null) partes.push(`Última compra do mês há ${plural(R.diasDesde, 'dia', 'dias')}`);
+  if (estimativaVale(g)) partes.push(`a próxima deve dar uns ${brl(g.sugerido)}`);
+  return partes.length ? partes.join(' · ') + '.' : '';
+}
+export function notaFechada() {
+  const t = linhaDaSugestao(sugestaoAtual());
+  return t ? `<p class="ini-nota num">${esc(t)}</p>` : '';
 }
 
 /* ---------- aceitar ---------- */

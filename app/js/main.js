@@ -9,6 +9,7 @@ import { abrirEntrada, conviteComAppAberto, conviteGuardado, esquecerConvite, pe
 import { abrirConvidar, cartaoInstalar } from './ui-convite.js';
 import { abrirCupom } from './ui-cupom.js';
 import { montarHistorico, montarRelatorios, invalidarHistorico } from './ui-hist.js';
+import { iniciarResumo } from './ui-resumo.js';
 import { iniciarPele } from './pele.js';
 
 // Entrar numa lista, trocar de lista e sair recarregam a página: ela abre sempre do começo, não onde a anterior parou.
@@ -130,6 +131,8 @@ async function comecar() {
   esquecerConvite();
 
   iniciarLista(); iniciarConfig(); ligaAbas();
+  // Resumo da compra finalizada (aqui ou no outro celular): abre sozinho uma vez; os botões levam ao cupom e ao histórico.
+  iniciarResumo({ cupom: () => abrirCupom(), historico: () => mostraAba('vHist') });
   // "Tenho um convite" na faixa de quem perdeu o acesso (ui-lista.js).
   addEventListener('mercado:entrada', e => { fecharFolha(); abrirEntrada((e && e.detail) || 'codigo'); });
 

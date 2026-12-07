@@ -38,6 +38,11 @@ function normaliza(e) {
     // a cópia guardada antes da atualização do app não traz nem um nem outro)
     sabeModo: e.sabeModo === true || ('modo' in e && !('sabeModo' in e)),
     ultima: e.ultima || null, mercados: e.mercados || [],
+    // Quem abriu a lista e o id dessa abertura (muda a cada lista aberta). null = não se sabe (lista aberta antes de o
+    // servidor ser atualizado). Só quer dizer "lista aberta por alguém" com aberta = true. Ver js/inicio.js.
+    abertura: e.abertura && e.abertura.id ? { id: String(e.abertura.id), por: String(e.abertura.por || ''), em: Number(e.abertura.em) || null } : null,
+    // O servidor que mandou este estado conhece a abertura (e o resumo da compra, e a nota por arquivo)?
+    sabeAbertura: e.sabeAbertura === true || ('abertura' in e && !('sabeAbertura' in e)),
     pendentes: e.pendentes || [], atividade: e.atividade || [], presenca: e.presenca || {},
     // De que casa é este estado e o nome da lista (servidor antigo não manda: fica null).
     casa: e.casa && e.casa.nome ? { id: String(e.casa.id == null ? '' : e.casa.id), nome: String(e.casa.nome) } : null,
@@ -71,7 +76,8 @@ ctx.quem = () => euNome;
 // casas ('casa': nome da lista e pessoas, que ligam "Nome da lista" e "Segurança" em Ajustes).
 // Sem isso, com o servidor atualizado antes do app, essas novidades só chegariam quando alguém mexesse na lista.
 let pediuTudo = false;
-ctx.v = () => (carregado && (!base.sabeModo || base.hv == null || base.casa == null) && !pediuTudo ? -1 : base.v);
+// O mesmo para a abertura da lista ('abertura': quem abriu, para a lista não abrir sozinha no outro celular).
+ctx.v = () => (carregado && (!base.sabeModo || base.hv == null || base.casa == null || !base.sabeAbertura) && !pediuTudo ? -1 : base.v);
 
 function avisar(info) { ouvintes.forEach(fn => { try { fn(info); } catch (e) { console.error(e); } }); }
 

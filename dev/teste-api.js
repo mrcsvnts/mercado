@@ -53,6 +53,9 @@ async function sync(quem, ops, versao) {
 const op = (t, campos) => Object.assign({ id: uuid(), t: t, em: Date.now() }, campos || {});
 const acha = (estado, nome) => estado.itens.find(i => i.nome === nome);
 const porId = (estado, id) => estado.itens.find(i => i.id === id);
+// Os cinco campos de sempre da "última compra" (o app em cache só conhece estes).
+const ult5 = u => (u ? { data: u.data, mercado: u.mercado, total: u.total, itens: u.itens, origem: u.origem } : u);
+const semResumo = c => { const o = Object.assign({}, c); delete o.resumo; return o; };
 
 function sobeServidor(porta, dados, limpar) {
   return new Promise((resolve, reject) => {
@@ -274,7 +277,11 @@ async function testes(servidor) {
   r = await sync('Ana', [opFim]);
   e = r.estado;
   igual(r.avisos, [], 'finalizar sem avisos');
-  igual(e.ultima, { data: '2026-11-30', mercado: 'Mercado Teste', total: 21, itens: 3, origem: 'app' }, 'última compra: 3 itens, total somado (3×5,50 + 2×2,25)');
+  igual(ult5(e.ultima), { data: '2026-11-30', mercado: 'Mercado Teste', total: 21, itens: 3, origem: 'app' }, 'última compra: 3 itens, total somado (3×5,50 + 2×2,25)');
+  igual(Object.keys(e.ultima).slice(0, 5), ['data', 'mercado', 'total', 'itens', 'origem'], 'os campos antigos da última compra continuam lá, na mesma ordem');
+  igual([e.ultima.id, e.ultima.por, e.ultima.tipo, typeof e.ultima.em, Math.abs(e.ultima.em - Date.now()) < 60000], [compra, 'Ana', 'mes', 'number', true], 'a última compra traz também id, quem finalizou, tipo e a hora');
+  igual([e.ultima.resumo.pegos, e.ultima.resumo.comPreco, e.ultima.resumo.faltou, e.ultima.resumo.nFaltou, e.ultima.resumo.quem], [3, 2, ['Tomate'], 1, { Ana: 2, Bia: 1 }], 'resumo da compra: 3 pegos (2 com preço), Tomate faltou, quem pegou quantos');
+  ok(e.ultima.resumo.nSemPegar > 20 && e.ultima.resumo.semPegar.length === 20 && e.ultima.resumo.semPegar.indexOf('Tomate') < 0 && e.ultima.resumo.semPegar.indexOf('Arroz') < 0, 'resumo: o que ficou sem pegar vem contado inteiro e com no máximo 20 nomes');
   ok(e.aberta === false, 'lista fecha ao finalizar');
   ok(e.itens.every(i => !i.pego && !i.falta && i.obs === '' && i.por === '' && i.qtd === i.padrao), 'lista reiniciada: nada pego, sem falta, sem obs, qtd de costume');
   igual(porId(e, arroz).preco, 5.5, 'o preço do item fica guardado');
@@ -282,7 +289,8 @@ async function testes(servidor) {
   igual([e.atividade[0].t, e.atividade[0].n], ['finalizou', 'Mercado Teste'], 'atividade: finalizou');
   let h = await api({ acao: 'historico', quem: 'Ana' });
   ok(h.ok && typeof h.v === 'number' && h.compras.length === 1, 'histórico tem a compra');
-  igual(h.compras[0], { id: compra, data: '2026-11-30', mercado: 'Mercado Teste', total: 21, itens: 3, por: 'Ana', origem: 'app' }, 'compra com o id gerado no celular');
+  igual(semResumo(h.compras[0]), { id: compra, data: '2026-11-30', mercado: 'Mercado Teste', total: 21, itens: 3, por: 'Ana', origem: 'app' }, 'compra com o id gerado no celular');
+  igual(h.compras[0].resumo, e.ultima.resumo, 'o histórico guarda o mesmo resumo da compra');
   igual(h.itens.length, 3, 'histórico tem os 3 itens (o que faltou não entra)');
   igual(h.itens.find(i => i.i === arroz), { c: compra, d: '2026-11-30', i: arroz, n: 'Arroz', s: 'Mercearia', q: 3, u: 'un', p: 5.5, t: 16.5 }, 'item do histórico no formato curto');
   igual(h.itens.find(i => i.i === atum) && [h.itens.find(i => i.i === atum).p, h.itens.find(i => i.i === atum).t], [null, null], 'item sem preço fica com p e t nulos');
@@ -464,7 +472,8 @@ async function testes(servidor) {
     r = await sync('Bia', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: tomate, qtd: 2, preco: 4.5 }), op('ajustar', { item: cebola, qtd: 1 }),
       op('marcar', { item: tomate, valor: true }), op('finalizar', { compra: compraR, info: { data: '2026-12-01', mercado: 'Feira', total: '' } })]);
     e = r.estado;
-    igual(e.ultima, { data: '2026-12-01', mercado: 'Feira', total: 9, itens: 1, origem: 'app' }, 'finalizar a compra rápida: só o item pego, total somado');
+    igual(ult5(e.ultima), { data: '2026-12-01', mercado: 'Feira', total: 9, itens: 1, origem: 'app' }, 'finalizar a compra rápida: só o item pego, total somado');
+    igual([e.ultima.tipo, e.ultima.resumo], ['rapida', { pegos: 1, comPreco: 1, faltou: [], nFaltou: 0, semPegar: ['Cebola'], nSemPegar: 1, quem: { Bia: 1 } }], 'resumo da compra rápida: só o que estava nela (Cebola ficou sem pegar)');
     ok(e.aberta === false && e.modo === 'completa' && e.itens.every(i => i.qtd === i.padrao && !i.pego), 'depois de finalizar: lista fechada, modo normal, quantidades de costume');
     h = await api({ acao: 'historico', quem: 'Ana' });
     igual(h.itens.filter(i => i.c === compraR).map(i => [i.n, i.q, i.t]), [['Tomate', 2, 9]], 'histórico da compra rápida tem só o que foi pego');
@@ -826,7 +835,7 @@ async function testes(servidor) {
     const itens = dados.abas.find(a => a.nome === 'Itens');
     igual(itens.linhas[0].slice(11, 13), ['obs', 'falta'], 'cabeçalho da aba Itens ganhou obs e falta no fim');
     igual(itens.linhas[0].slice(0, 11), ['id', 'secao', 'nome', 'padrao', 'un', 'qtd', 'pego', 'por', 'quando', 'ordem', 'preco'], 'as 11 colunas antigas não mudaram');
-    igual([compras.linhas[0].slice(0, 9).length, compras.linhas[0].slice(9)], [9, ['tipo', 'hist']], 'aba Compras: tipo e hist entram no fim, depois das 9 colunas antigas');
+    igual([compras.linhas[0].slice(0, 9).length, compras.linhas[0].slice(9)], [9, ['tipo', 'hist', 'resumo']], 'aba Compras: tipo, hist e resumo entram no fim, depois das 9 colunas antigas');
     const ci = dados.abas.find(a => a.nome === 'CompraItens');
     igual([ci.linhas[0].length, ci.linhas[0][9]], [10, 'orig'], 'aba CompraItens: orig (nome no cupom) entra no fim');
     ok(compras.linhas.slice(1).some(l => l[10] === true) && compras.linhas.slice(1).some(l => l[10] === '' || l[10] == null), 'só as notas antigas ficam marcadas como "só histórico"');
@@ -933,7 +942,7 @@ async function testesCasas() {
   {
     const abas = abasDe(A.id); const tam = n => { const a = abas.find(x => x.nome === n + '_' + A.id); return a ? [a.maxL, a.maxC, a.linhas[0].length] : null; };
     igual(abas.map(a => a.nome).sort(), ['Apelidos', 'CompraItens', 'Compras', 'Itens'].map(n => n + '_' + A.id).sort(), 'as 4 abas da casa existem, com o sufixo _<id>');
-    igual([tam('Itens'), tam('Compras'), tam('CompraItens'), tam('Apelidos')], [[100, 13, 13], [50, 11, 11], [50, 10, 10], [50, 2, 2]], 'as abas nascem cortadas (100 e 50 linhas, só as colunas do cabeçalho)');
+    igual([tam('Itens'), tam('Compras'), tam('CompraItens'), tam('Apelidos')], [[100, 13, 13], [50, 12, 12], [50, 10, 10], [50, 2, 2]], 'as abas nascem cortadas (100 e 50 linhas, só as colunas do cabeçalho)');
     const c = cabDe(A.id);
     igual([c.v, c.hv, c.lista, c.modo, c.pes, c.nome, c.esqApi], [1, 0, 'aberta', 'rapida', ['Ana'], 'Lista de Ana', '3'], 'cabeçalho inicial da casa');
     igual(registro().filter(x => x.id === A.id).map(x => [x.ok, x.idem]), [[1, idemA]], 'a casa entra no registro como pronta, com o idem');
@@ -942,6 +951,7 @@ async function testesCasas() {
   ok(r.ok && e.aberta === true && e.modo === 'rapida' && e.itens.length === 48, 'primeiro sync: lista aberta em modo rápido, com 48 itens de sugestão');
   ok(e.itens.every(i => i.qtd === 0 && i.padrao === 0 && !i.pego && /^[0-9a-f]{8}$/.test(i.id) && e.secoes.includes(i.secao)), 'todos com quantidade 0 e costume 0');
   igual([r.c, e.casa, e.v, Object.keys(e.presenca), e.atividade.length, e.ultima], [A.id, { id: A.id, nome: 'Lista de Ana' }, 1, ['Ana'], 0, null], 'estado da casa nova');
+  ok(e.aberta === true && e.abertura && e.abertura.por === 'Ana' && /^[0-9a-f]{8}$/.test(e.abertura.id) && typeof e.abertura.em === 'number', 'a primeira lista da casa nova conta como aberta por quem criou a casa');
   ok(!e.itens.some(i => /Danone|Bob|Vanish|Maragogi/.test(i.nome)), 'o catálogo da casa nova não tem as marcas da casa do dono');
   {
     const antes = JSON.stringify([mundo().props.casas, mundo().abas.length]);
@@ -1048,11 +1058,11 @@ async function testesCasas() {
     igual([r.estado.ultima.mercado, r.estado.ultima.total, /^\d{4}-\d{2}-\d{2}$/.test(r.estado.ultima.data)], ['SOMA(1)', 0, true], 'finalizar: mercado limpo, total numérico e data conferida');
     ok(semFormula(F.id), 'depois de tudo isso a planilha da casa continua sem nenhuma célula que comece por "=", "+", "-" ou "@"');
 
-    const muitas = Array.from({ length: 151 }, (_, i) => ({ nomeCupom: 'PROD ' + i, acao: 'so', nome: 'Prod ' + i, secao: 'Outros', qtd: 1, un: 'un', unit: 1, total: 1 }));
-    r = await em(F.k, { acao: 'confirmarCupom', quem: 'Fabi', nota: { mercado: 'Grande', total: 151 }, decisoes: muitas, opc: { soHistorico: true } });
+    const muitas = Array.from({ length: 301 }, (_, i) => ({ nomeCupom: 'PROD ' + i, acao: 'so', nome: 'Prod ' + i, secao: 'Outros', qtd: 1, un: 'un', unit: 1, total: 1 }));
+    r = await em(F.k, { acao: 'confirmarCupom', quem: 'Fabi', nota: { mercado: 'Grande', total: 301 }, decisoes: muitas, opc: { soHistorico: true } });
     const h = await em(F.k, { acao: 'historico', quem: 'Fabi' });
     const cg = h.compras.find(c => c.mercado === 'Grande');
-    igual([r.ok, cg && cg.itens, h.itens.filter(i => cg && i.c === cg.id).length], [true, 150, 150], 'cupom com 151 decisões é cortado em 150');
+    igual([r.ok, cg && cg.itens, h.itens.filter(i => cg && i.c === cg.id).length], [true, 300, 300], 'cupom com 301 decisões é cortado em 300 (o mesmo teto de produtos lidos de uma nota)');
     ok(abasDe(F.id).find(a => a.nome === 'CompraItens_' + F.id).maxL >= 156, 'a aba cortada (50 linhas) cresce sem erro quando a compra passa das linhas iniciais');
     const grande = await fetch(BASE + '/api', { method: 'POST', body: JSON.stringify({ k: 'dev', acao: 'ping', x: 'a'.repeat(200001) }) }).then(x => x.json());
     igual([grande.ok, grande.codigo, grande.erro], [false, 'erro', 'Pedido grande demais.'], 'corpo acima de 200.000 caracteres é recusado');
@@ -1697,6 +1707,307 @@ async function testeMigracao() {
   }
 }
 
+// =====================================================================
+// Abertura da lista, resumo da compra, nota importada de arquivo e avisos da SEFAZ
+// =====================================================================
+
+// Chave de 44 dígitos deste mês, com o dígito verificador certo. emis: forma de emissão (9 = contingência).
+function chaveBoa(n, emis) {
+  const c43 = '26' + AAMM + '11222333000181' + '65' + '001' + String(n).padStart(9, '0') + String(emis || 1) + '12345678';
+  let soma = 0; let peso = 2;
+  for (let i = 42; i >= 0; i--) { soma += Number(c43[i]) * peso; peso = peso === 9 ? 2 : peso + 1; }
+  const dv = 11 - (soma % 11);
+  return c43 + (dv >= 10 ? 0 : dv);
+}
+const urlDe = (ch, extra) => 'http://nfce.sefaz.pe.gov.br/nfce/consulta?p=' + ch + '|2|1|1|ABCDEF' + (extra || '');
+const hojeRecife = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Recife' }).format(new Date());
+
+async function testesNovidades() {
+  let r; let e; let h;
+  semTeto = true;
+  const { pathToFileURL } = require('node:url');
+  const OPS = await import(pathToFileURL(path.join(__dirname, '..', 'app', 'js', 'ops.js')).href);
+  // As leituras na SEFAZ da casa do dono recomeçam do zero (os testes de cima já gastaram parte das 30 do dia).
+  await dev({ relogio: null, props: { cab: JSON.stringify(Object.assign(cabDe('0'), { sef: null })), pendentes: null }, cacheApaga: '^H:0$' });
+  const c8 = id => id.replace(/[^0-9a-f]/gi, '').slice(0, 8).toLowerCase();
+
+  secao('Abertura da lista: quem abriu e um id por lista');
+  const ab1 = op('abrirLista');
+  r = await sync('Ana', [ab1], 0); e = r.estado;
+  igual([e.aberta, e.abertura && e.abertura.id, e.abertura && e.abertura.por], [true, c8(ab1.id), 'Ana'], 'abrirLista: o estado diz quem abriu e o id da lista (o começo do id da operação)');
+  ok(typeof e.abertura.em === 'number' && Math.abs(e.abertura.em - Date.now()) < 60000, 'e a hora em que abriu');
+  igual(cabDe('0').ab, { i: c8(ab1.id), q: 'Ana', em: e.abertura.em }, 'a abertura fica no cabeçalho da casa (campo ab)');
+  igual(OPS.curto(ab1.id), e.abertura.id, 'o aparelho calcula o mesmo id (curto, em ops.js)');
+  const arroz = acha(e, 'Arroz').id; const cafe = acha(e, 'Café').id; const tomate = acha(e, 'Tomate').id; const cebola = acha(e, 'Cebola').id;
+  r = await sync('Bia', []); r = await sync('Bia', []);
+  igual([r.estado, conta.planilha, conta.travaCasa], [undefined, 0, 0], 'a consulta de rotina continua leve: sem estado, sem planilha e sem trava');
+  r = await sync('Bia', [], 0);
+  igual(r.estado.abertura, e.abertura, 'o outro aparelho recebe a mesma abertura');
+  r = await sync('Bia', [op('marcar', { item: arroz, valor: true })]);
+  igual(r.estado.abertura, e.abertura, 'mexer na lista não muda a abertura');
+  r = await sync('Ana', [ab1]);
+  igual(r.estado === undefined || r.estado.abertura.id === c8(ab1.id), true, 'operação reenviada não abre outra lista');
+  const ab2 = op('abrirLista', { modo: 'rapida' });
+  r = await sync('Bia', [ab2]); e = r.estado;
+  igual([e.abertura.id, e.abertura.por, e.modo], [c8(ab2.id), 'Bia', 'rapida'], 'lista nova (compra rápida, da Bia): id novo e outra pessoa');
+  r = await sync('Ana', [op('ajustar', { item: tomate, qtd: 1 }), op('abrirLista', { manter: true })]);
+  igual([r.estado.abertura.id, r.estado.abertura.por, r.estado.modo], [c8(ab2.id), 'Bia', 'completa'], 'trazer a lista do mês para a compra rápida é a mesma lista: a abertura não muda');
+  // Quem abriu a lista corrige o próprio nome: a abertura acompanha (o aparelho manda o nome antigo em 'era').
+  r = await api({ acao: 'sync', quem: 'Bia Maria', v: 0, ops: [], era: 'Bia' });
+  igual([r.estado.abertura.id, r.estado.abertura.por, cabDe('0').ab.q, r.estado.pessoas.indexOf('Bia')], [c8(ab2.id), 'Bia Maria', 'Bia Maria', -1], 'quem abriu a lista troca de nome: a abertura passa para o nome novo (mesmo id, mesma lista)');
+  r = await api({ acao: 'sync', quem: 'Ana Paula', v: 0, ops: [], era: 'Ana' });
+  igual([r.estado.abertura.por, r.estado.pessoas.indexOf('Ana Paula') >= 0], ['Bia Maria', true], 'outra pessoa trocar de nome não mexe na abertura');
+  r = await api({ acao: 'sync', quem: 'Ana', v: 0, ops: [], era: 'Ana Paula' });
+  r = await api({ acao: 'sync', quem: 'Bia', v: 0, ops: [], era: 'Bia Maria' });
+  igual([r.estado.abertura.id, r.estado.abertura.por], [c8(ab2.id), 'Bia'], '(e de volta ao nome de antes)');
+  const f1 = op('fecharLista');
+  r = await sync('Ana', [f1]);
+  igual([r.estado.aberta, r.estado.abertura && r.estado.abertura.id], [false, c8(ab2.id)], 'fechar sem finalizar: lista fechada, e a abertura fica guardada para o Desfazer');
+  r = await sync('Ana', [op('restaurar', { de: f1.id, modo: 'completa', itens: [] })]);
+  igual([r.estado.aberta, r.estado.abertura.id, r.estado.abertura.por], [true, c8(ab2.id), 'Bia'], 'Desfazer reabre a MESMA lista (mesmo id, mesma pessoa): quem já estava nela continua');
+  r = await sync('Ana', [op('marcar', { item: tomate, valor: true }), op('finalizar', { compra: hex8(), info: { data: hojeRecife(), mercado: 'Feira', total: 5 } })]);
+  igual([r.estado.aberta, r.estado.abertura, 'ab' in cabDe('0')], [false, null, false], 'finalizar encerra a lista: a abertura some');
+  const re1 = op('restaurar', { modo: 'rapida', itens: [{ id: cebola, qtd: 2 }] });
+  r = await sync('Bia', [re1]);
+  igual([r.estado.aberta, r.estado.abertura.id, r.estado.abertura.por], [true, c8(re1.id), 'Bia'], 'reabrir quando não havia abertura guardada: nasce uma, de quem reabriu');
+  r = await sync('Bia', [op('fecharLista')]);
+
+  secao('Resumo da compra: os dois aparelhos e o histórico');
+  const compraA = hex8();
+  r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: arroz, qtd: 2, preco: 6 }), op('ajustar', { item: cafe, qtd: 1, preco: null }), op('ajustar', { item: tomate, qtd: 1 }), op('ajustar', { item: cebola, qtd: 3 }),
+    op('marcar', { item: arroz, valor: true })]);
+  r = await sync('Bia', [op('marcar', { item: cafe, valor: true }), op('falta', { item: tomate, valor: true })]);
+  r = await sync('Bia', [op('finalizar', { compra: compraA, info: { data: hojeRecife(), mercado: 'Mercado do Resumo', total: '' } })]); e = r.estado;
+  const resumoA = { pegos: 2, comPreco: 1, faltou: ['Tomate'], nFaltou: 1, semPegar: ['Cebola'], nSemPegar: 1, quem: { Ana: 1, Bia: 1 } };
+  igual([e.ultima.id, e.ultima.por, e.ultima.tipo, e.ultima.total, e.ultima.itens, e.ultima.resumo], [compraA, 'Bia', 'rapida', 12, 2, resumoA], 'finalizar grava o resumo: pegos, o que faltou, o que ficou sem pegar e quem pegou');
+  r = await sync('Ana', [], 0);
+  igual([r.estado.ultima.id, r.estado.ultima.resumo], [compraA, resumoA], 'o outro aparelho recebe o mesmo resumo no estado');
+  h = await api({ acao: 'historico', quem: 'Ana' });
+  igual(h.compras.find(c => c.id === compraA).resumo, resumoA, 'e o resumo fica no histórico, junto da compra');
+  ok(h.compras.some(c => !('resumo' in c)), 'compra de antes do resumo (ou cupom) vem sem o campo');
+  {
+    const comp = mundo().abas.find(a => a.nome === 'Compras');
+    const l = comp.linhas.find(x => x[0] === compraA);
+    igual([comp.linhas[0][11], typeof l[11], JSON.parse(l[11])], ['resumo', 'string', resumoA], 'na planilha, o resumo é um texto JSON na coluna nova da aba Compras');
+  }
+  // O cupom que substitui a compra lançada pelo app leva o resumo junto (é a mesma ida ao mercado).
+  const chS = chaveBoa(801);
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chS) });
+  igual(r.nota.substituir && r.nota.substituir.id, compraA, 'o cupom do mesmo dia oferece substituir a compra do app');
+  let dec = r.nota.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: 'so', nome: l.nomeNovo }));
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: r.nota, decisoes: dec, opc: { substituirId: compraA } });
+  igual([r.estado.ultima.origem, r.estado.ultima.id !== compraA, r.estado.ultima.resumo], ['cupom', true, resumoA], 'o cupom que substitui a compra mantém o resumo dela');
+  // O cupom que encerra a compra aberta grava o resumo do que estava na lista.
+  r = await sync('Ana', [op('abrirLista', { modo: 'rapida' }), op('ajustar', { item: arroz, qtd: 1 }), op('ajustar', { item: cafe, qtd: 1 }), op('marcar', { item: arroz, valor: true })]);
+  const chE = chaveBoa(802);
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chE) });
+  dec = r.nota.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: l.itemId ? 'item' : 'so', itemId: l.itemId, nome: l.nomeNovo }));
+  r = await api({ acao: 'confirmarCupom', quem: 'Bia', nota: r.nota, decisoes: dec, opc: {} });
+  igual([r.estado.aberta, r.estado.abertura, r.estado.ultima.por, r.estado.ultima.resumo], [false, null, 'Bia', { pegos: 1, comPreco: 1, faltou: [], nFaltou: 0, semPegar: ['Café'], nSemPegar: 1, quem: { Ana: 1 } }], 'o cupom que encerra a compra aberta grava o resumo dela e tira a abertura');
+
+  secao('Importar a nota de um arquivo (lerNota)');
+  const xmlExemplo = fs.readFileSync(path.join(__dirname, 'nfce-exemplo.xml'), 'utf8');
+  const xmlCom = (ch, dia) => xmlExemplo.replace(/Id="NFe\d{44}"/, 'Id="NFe' + ch + '"').replace(/<dhEmi>\d{4}-\d{2}-\d{2}/, '<dhEmi>' + (dia || hojeRecife()));
+  const dAntiga = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
+  const semExtras = n => { const o = Object.assign({}, n); delete o.url; delete o.origem; return o; };
+  const ch1 = chaveBoa(811);
+  const pelaSefaz = (await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(ch1) })).nota;
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: xmlCom(ch1) });
+  igual([r.ok, conta.busca, typeof r.v], [true, 0, 'number'], 'lerNota lê o XML sem ir à SEFAZ');
+  igual(semExtras(r.nota), semExtras(pelaSefaz), 'a nota lida do arquivo XML é igual à que a consulta pelo QR devolve (mesmos campos, mesmos produtos casados)');
+  igual([r.nota.url, r.nota.origem, r.nota.chave, r.nota.linhas.length, r.nota.total, r.nota.mercado], ['', 'arquivo', ch1, 7, 96.6, 'Mercado exemplo'], 'vem com url vazia, origem "arquivo" e a chave tirada do Id da nota');
+  const notaArq = r.nota;
+  const fino = OPS.enxugarNota(xmlCom(ch1));
+  ok(fino.length < xmlCom(ch1).length * 0.8 && !/<imposto|<enderEmit|<pag>/.test(fino), 'enxugarNota (ops.js) tira do XML o que o servidor não lê (' + xmlCom(ch1).length + ' → ' + fino.length + ' letras)');
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: fino });
+  igual(r.nota, notaArq, 'e o XML enxugado dá exatamente a mesma nota');
+  // O cupom que estava guardado (a SEFAZ não devolvia) sai da espera quando a nota entra pelo arquivo.
+  r = await sync('Ana', [op('guardarCupom', { url: urlDe(ch1, 'PENDENTE') })]);
+  ok(r.estado.pendentes.some(p => p.chave === ch1), '(o cupom desta nota está guardado, esperando a SEFAZ)');
+  dec = notaArq.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: l.itemId ? 'item' : 'so', itemId: l.itemId, nome: l.nomeNovo }));
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: notaArq, decisoes: dec, opc: {} });
+  igual([r.ok, r.estado.ultima.origem, r.estado.ultima.total, r.estado.pendentes.some(p => p.chave === ch1)], [true, 'cupom', 96.6, false], 'confirmarCupom grava a nota do arquivo como qualquer cupom, e o cupom guardado com a mesma chave sai da espera');
+  h = await api({ acao: 'historico', quem: 'Ana' });
+  ok(mundo().abas.find(a => a.nome === 'Compras').linhas.some(l => l[7] === ch1), 'a chave da nota fica gravada na compra');
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: xmlCom(ch1) });
+  igual(r.nota.jaImportado, true, 'ler o mesmo arquivo de novo avisa que a nota já foi importada');
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: r.nota, decisoes: dec, opc: {} });
+  igual([r.ok, /já foi importado/.test(r.erro)], [false, true], 'e a duplicata é recusada pela chave');
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(ch1) });
+  igual(r.nota.jaImportado, true, 'o QR do mesmo cupom também avisa: a chave é a mesma');
+  // Nota antiga: segue a regra de sempre (só histórico).
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: xmlCom(chaveBoa(812), dAntiga) });
+  igual([r.nota.data, r.nota.antiga], [dAntiga, true], 'nota antiga lida do arquivo: data da nota e "antiga" (entra só no histórico)');
+
+  // Só o <NFe>, com prefixo nas tags, CDATA, entidades e a chave no protocolo.
+  const ch2 = chaveBoa(813);
+  const xmlNFe = '<?xml version="1.0" encoding="UTF-8"?>\n<?xml-stylesheet type="text/xsl" href="x.xsl"?>\n<!-- nota -->\n<nfe:NFe xmlns:nfe="http://www.portalfiscal.inf.br/nfe"><nfe:infNFe versao="4.00">'
+    + '<nfe:ide><nfe:dhEmi>' + hojeRecife() + 'T10:00:00-03:00</nfe:dhEmi></nfe:ide>'
+    + '<nfe:emit><nfe:xNome>PADARIA P&amp;B LTDA</nfe:xNome></nfe:emit>'
+    + '<nfe:det nItem="1"><nfe:prod><nfe:xProd><![CDATA[PAO FRANCES <KG>]]></nfe:xProd><nfe:qCom>0,455</nfe:qCom><nfe:uCom>kg</nfe:uCom><nfe:vUnCom>19,90</nfe:vUnCom><nfe:vProd>9,05</nfe:vProd></nfe:prod><nfe:imposto><nfe:xProd>NAO E PRODUTO</nfe:xProd></nfe:imposto></nfe:det>'
+    + '<nfe:det nItem="2"><nfe:prod><nfe:xProd>=SOMA(A1) CAF&#201; &xxe; TORRADO</nfe:xProd><nfe:qCom>2.0000</nfe:qCom><nfe:uCom>UN</nfe:uCom><nfe:vProd>1.234,50</nfe:vProd></nfe:prod></nfe:det>'
+    + '<nfe:det nItem="3"><nfe:prod><nfe:xProd>  </nfe:xProd><nfe:qCom>1</nfe:qCom></nfe:prod></nfe:det>'
+    + '<nfe:detPag><nfe:xProd>PAGAMENTO</nfe:xProd></nfe:detPag>'
+    + '</nfe:infNFe></nfe:NFe><protNFe><infProt><chNFe>' + ch2 + '</chNFe></infProt></protNFe>';
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: '﻿' + xmlNFe });
+  igual([r.ok, r.nota.chave, r.nota.mercado, r.nota.total, r.nota.linhas.map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total, l.unApp])],
+    [true, ch2, 'Padaria p&b ltda', 1243.55, [['PAO FRANCES <KG>', 0.455, 'KG', 19.9, 9.05, 'kg'], ['=SOMA(A1) CAFÉ &xxe; TORRADO', 2, 'UN', 617.25, 1234.5, 'un']]],
+    'XML só com <NFe>, tags com prefixo, CDATA, vírgula nos números, sem total e sem valor unitário: lê, calcula o que falta e pega a chave do protocolo');
+  ok(r.nota.linhas.every(l => !/NAO E PRODUTO|PAGAMENTO/.test(l.nomeCupom)), 'só entra o produto de <det>/<prod> (nada de <imposto> nem de <detPag>)');
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: r.nota, decisoes: r.nota.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: 'so', nome: l.nomeCupom })), opc: { soHistorico: true } });
+  ok(r.ok && mundo().abas.filter(a => /^Compra/.test(a.nome)).every(a => a.linhas.every(l => l.every(c => typeof c !== 'string' || !/^[=+\-@]/.test(c)))), 'texto do arquivo que parece fórmula não chega à planilha como fórmula');
+
+  // XML que não é confiável ou não é nota.
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>' + xmlCom(chaveBoa(814)).replace(/^<\?xml[^>]*\?>/, '') });
+  igual([r.ok, r.codigo, !!r.erro, typeof r.v], [false, 'nota', true, 'number'], 'XML com DOCTYPE/ENTITY é recusado (codigo "nota"): nenhuma entidade externa é resolvida');
+  for (const [ruim, nome] of [['', 'vazio'], ['   \n ', 'só espaços'], [null, 'sem conteúdo'], ['isto não é uma nota', 'texto qualquer'], ['<html><body><p>Marque "Não sou um robô"</p></body></html>', 'página do robô'],
+    ['<nfeProc><NFe><infNFe Id="NFe' + ch2 + '"><emit><xNome>X</xNome></emit></infNFe></NFe></nfeProc>', 'XML sem produtos'], ['<infNFe><det><prod><xProd>ABERTO', 'XML cortado'], [{ a: 1 }, 'objeto no lugar do texto']]) {
+    r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: ruim });
+    igual([r.ok, r.codigo, !!r.erro], [false, 'nota', true], 'lerNota recusa com codigo "nota": ' + nome);
+  }
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: 'x'.repeat(190001) });
+  igual([r.ok, r.codigo, /grande demais/.test(r.erro)], [false, 'nota', true], 'conteúdo com mais de 190.000 letras: recusado com explicação');
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: 'x'.repeat(200001) });
+  igual([r.ok, r.codigo, r.erro], [false, 'erro', 'Pedido grande demais.'], 'e o pedido com mais de 200.000 continua barrado na porta');
+  {
+    const dets = Array.from({ length: 350 }, (x, i) => '<det nItem="' + (i + 1) + '"><prod><xProd>PRODUTO NUMERO ' + 'ABCDEFGHIJ'[i % 10] + 'ABCDEFGHIJ'[Math.floor(i / 10) % 10] + 'ABCDEFGHIJ'[Math.floor(i / 100)] + '</xProd><qCom>1</qCom><uCom>UN</uCom><vUnCom>1.00</vUnCom><vProd>1.00</vProd></prod></det>').join('');
+    r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: '<NFe><infNFe Id="NFe' + chaveBoa(816) + '"><emit><xNome>' + 'M'.repeat(500) + '</xNome></emit>' + dets + '</infNFe></NFe>' });
+    igual([r.ok, r.nota.linhas.length, r.nota.mercado.length <= 60, r.nota.linhas.every(l => l.nomeCupom.length <= 120)], [true, 300, true, true], 'tamanhos máximos: 300 produtos por nota, nomes cortados');
+    igual([r.nota.cortados, 'cortados' in notaArq], [50, false], 'nota com 350 produtos: lê 300 e DIZ que 50 ficaram de fora (campo "cortados"); nota normal vem sem o campo');
+    // O que a nota lê, confirmarCupom grava: nada some sem aviso entre a conferência e o histórico.
+    const n300 = r.nota;
+    r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: n300, decisoes: n300.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: 'so', nome: l.nomeNovo })), opc: { soHistorico: true } });
+    const h300 = await api({ acao: 'historico', quem: 'Ana' });
+    const c300 = h300.compras.find(c => Math.abs(c.total - n300.total) < 0.005 && c.itens === 300);
+    igual([r.ok, !!c300, c300 && h300.itens.filter(i => i.c === c300.id).length], [true, true, 300], 'nota grande (300 produtos): todos os produtos lidos entram no histórico ao confirmar');
+  }
+
+  // Página da consulta salva em HTML (cada produto com os rótulos Qtde., UN, Vl. Unit., Vl. Total).
+  const ch3 = chaveBoa(817);
+  const d = hojeRecife(); const dBr = d.slice(8) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4);
+  const pagina = '<!DOCTYPE html><html><head><title>NFC-e</title><style>.x{color:red}</style><script>var Qtde = "Qtde.: 9 UN: UN Vl. Unit.: 9,99";</script></head><body>'
+    + '<div class="txtCenter"><div id="u20" class="txtTopo">ATACAD&Atilde;O DO Z&Eacute; LTDA</div><div class="text">CNPJ: 11.222.333/0001-81</div><div class="text">Av. de Exemplo, 100, Centro, Recife, PE</div></div>'
+    + '<table border="0" id="tabResult"><tbody>'
+    + '<tr id="Item + 1"><td valign="top"><span class="txtTit">ARROZ BRANCO TIPO 1 5KG</span><span class="RCod">\n(C&oacute;digo: 1001 )\n</span><br><span class="Rqtd"><strong>Qtde.:</strong>2</span><span class="RUN"><strong>UN: </strong>UN</span><span class="RvlUnit"><strong>Vl. Unit.:</strong>&nbsp; 27,9</span></td><td align="right" valign="top" class="txtTit noWrap">Vl. Total<br><span class="valor">55,80</span></td></tr>'
+    + '<tr id="Item + 2"><td valign="top"><span class="txtTit">TOMATE KG</span><span class="RCod">(C&oacute;digo: 2002)</span><br><span class="Rqtd"><strong>Qtde.:</strong>0,845</span><span class="RUN"><strong>UN: </strong>KG</span><span class="RvlUnit"><strong>Vl. Unit.:</strong>&nbsp; 6,99</span></td><td class="txtTit noWrap">Vl. Total<br><span class="valor">5,91</span></td></tr>'
+    + '<tr id="Item + 3"><td valign="top"><span class="txtTit">PICANHA BOV &amp; CIA</span><span class="RCod">(C&oacute;digo: 3003)</span><br><span class="Rqtd"><strong>Qtde.:</strong>1</span><span class="RUN"><strong>UN: </strong>PC</span><span class="RvlUnit"><strong>Vl. Unit.:</strong>&nbsp; 1.234,56</span></td><td class="txtTit noWrap">Vl. Total<br><span class="valor">1.234,56</span></td></tr>'
+    + '</tbody></table>'
+    + '<div id="totalNota" class="txtRight"><div id="linhaTotal"><label>Qtd. total de itens:</label><span class="totalNumb">3</span></div><div id="linhaTotal"><label>Valor total R$:</label><span class="totalNumb">1.296,27</span></div><div id="linhaTotal"><label>Descontos R$:</label><span class="totalNumb">1,27</span></div><div id="linhaTotal" class="linhaShade"><label>Valor a pagar R$:</label><span class="totalNumb txtMax">1.295,00</span></div></div>'
+    + '<div id="infos"><ul><li><strong>N&uacute;mero: </strong>817<strong> S&eacute;rie: </strong>1<strong> Emiss&atilde;o: </strong>' + dBr + ' 18:42:10 - Via Consumidor</li></ul>'
+    + '<strong>Chave de acesso:</strong><br><span class="chave">' + ch3.replace(/(\d{4})/g, '$1 ').trim() + '</span></div></body></html>';
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: pagina });
+  igual([r.ok, r.nota.chave, r.nota.mercado, r.nota.data, r.nota.total, r.nota.origem, r.nota.linhas.map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total])],
+    [true, ch3, 'Atacadão do zé ltda', d, 1295, 'arquivo', [['ARROZ BRANCO TIPO 1 5KG', 2, 'UN', 27.9, 55.8], ['TOMATE KG', 0.845, 'KG', 6.99, 5.91], ['PICANHA BOV & CIA', 1, 'PC', 1234.56, 1234.56]]],
+    'página da consulta salva em HTML: mercado, data, valor a pagar, chave (em grupos de 4) e produtos; o que está em <script> não entra');
+  igual([r.nota.linhas[0].itemId, r.nota.linhas[1].itemId, r.nota.linhas[1].unApp, r.nota.linhas[1].secao], [arroz, tomate, 'kg', 'Verduras e legumes'], 'os produtos da página casam com a lista do mesmo jeito');
+  const notaPag = r.nota;
+  // O desenho comum da página: o "(Código: …)" quebrado em linhas dentro do <span>, e dois produtos de mesmo preço.
+  {
+    const prod = (nome, cod, q, un, vu, vt) => '<tr><td valign="top"><span class="txtTit">' + nome + '</span><span class="RCod">\n(C&oacute;digo:\n' + cod + '\n)\n</span><br>\n<span class="Rqtd">\n<strong>Qtde.:</strong>' + q + '</span><span class="RUN">\n<strong>UN: </strong>' + un + '</span><span class="RvlUnit">\n<strong>Vl. Unit.:</strong>\n&nbsp;\n' + vu + '</span></td>\n<td align="right" valign="top" class="txtTit noWrap">Vl. Total<br>\n<span class="valor">' + vt + '</span></td></tr>\n';
+    const pag2 = '<html><body><div class="txtTopo">MERCADO DA PRA&Ccedil;A</div><div class="text">CNPJ: 11.222.333/0001-81</div><table id="tabResult"><tbody>\n'
+      + prod('COCA COLA 2L', '7894900011517', '2', 'UN', '8,99', '17,98') + prod('GUARANA 2L', '7891991000833', '2', 'UN', '8,99', '17,98') + prod('TOMATE KG', '2002', '0,845', 'KG', '6,99', '5,91') + prod('SABAO (PO) 1KG', '55', '1', 'UN', '12,00', '12,00')
+      + '</tbody></table><div id="linhaTotal"><label>Valor a pagar R$:</label><span class="totalNumb txtMax">53,87</span></div><ul><li><strong>Emiss&atilde;o: </strong>' + dBr + ' 10:00:00</li></ul></body></html>';
+    for (const [c, como] of [[pag2, 'como foi salva'], [OPS.enxugarNota(pag2), 'enxugada pelo app'], [pag2.replace(/\n/g, '\r\n'), 'com quebras de linha do Windows']]) {
+      r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: c });
+      igual([r.ok, r.nota.total, r.nota.linhas.map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total])],
+        [true, 53.87, [['COCA COLA 2L', 2, 'UN', 8.99, 17.98], ['GUARANA 2L', 2, 'UN', 8.99, 17.98], ['TOMATE KG', 0.845, 'KG', 6.99, 5.91], ['SABAO (PO) 1KG', 1, 'UN', 12, 12]]],
+        'página com o "(Código: …)" quebrado em linhas (' + como + '): o nome é o do produto, nunca ")", e produtos diferentes de mesmo preço não são somados');
+      ok(r.nota.linhas.every(l => /[A-Za-z]{2}/.test(l.nomeNovo || l.nomeCupom)), 'e o nome sugerido para item novo também é o do produto');
+    }
+  }
+  const pagFina = OPS.enxugarNota(pagina);
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: pagFina });
+  igual([pagFina.length < pagina.length, /<script|<style|valign|id=/.test(pagFina), r.nota], [true, false, notaPag], 'a página enxugada (sem scripts, estilos e atributos) dá a mesma nota');
+
+  // Texto copiado da página e colado: os mesmos rótulos, e a tabela de uma linha por produto.
+  const colado = 'ATACADÃO DO ZÉ LTDA\nCNPJ: 11.222.333/0001-81\nAv. de Exemplo, 100\n\nARROZ BRANCO TIPO 1 5KG (Código: 1001 )\nQtde.:2 UN: UN Vl. Unit.: 27,9 \tVl. Total\n55,80\nTOMATE KG (Código: 2002)\nQtde.:0,845 UN: KG Vl. Unit.: 6,99 \tVl. Total\n5,91\n'
+    + 'Qtd. total de itens:\t2\nValor a pagar R$:\t61,71\nEmissão: ' + dBr + ' 18:42:10\nChave de acesso:\n' + ch3.replace(/(\d{4})/g, '$1 ').trim() + '\n';
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: colado });
+  igual([r.ok, r.nota.chave, r.nota.mercado, r.nota.data, r.nota.total, r.nota.linhas.map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total])],
+    [true, ch3, 'Atacadão do zé ltda', d, 61.71, [['ARROZ BRANCO TIPO 1 5KG', 2, 'UN', 27.9, 55.8], ['TOMATE KG', 0.845, 'KG', 6.99, 5.91]]], 'texto da página colado (rótulos Qtde./UN/Vl. Unit.): lê igual');
+  const tabela = 'DOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRÔNICA\r\nMERCADINHO DA ESQUINA\r\nCNPJ 11.222.333/0001-81 IE 000000\r\nCódigo\tDescrição\tQtde\tUn\tVl Unit\tVl Total\r\n'
+    + '1001\tARROZ BRANCO TIPO 1 5KG\t1,0000\tUN\t27,9000\t27,90\r\n2002\tCOCA COLA 2 L\t2\tUN\t9,99\t19,98\r\n3003\tTOMATE KG\t0,845\tKG\t6,99\t5,91\r\n4004\tLINHA QUE NAO FECHA\t2\tUN\t3,00\t99,00\r\n'
+    + 'Qtde. total de itens 3\r\nValor total R$ 53,79\r\nNúmero 123 Série 1 ' + dBr + ' 10:00:00\r\n';
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: tabela });
+  igual([r.ok, r.nota.chave, r.nota.mercado, r.nota.data, r.nota.total, r.nota.linhas.map(l => [l.nomeCupom, l.qtd, l.un, l.unit, l.total])],
+    [true, '', 'Mercadinho da esquina', d, 53.79, [['ARROZ BRANCO TIPO 1 5KG', 1, 'UN', 27.9, 27.9], ['COCA COLA 2 L', 2, 'UN', 9.99, 19.98], ['TOMATE KG', 0.845, 'KG', 6.99, 5.91]]],
+    'texto colado em tabela (código, descrição, qtde, un, unitário, total): lê as linhas em que a conta fecha; sem chave na página, a nota vem sem chave');
+  r = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: r.nota, decisoes: r.nota.linhas.map(l => ({ nomeCupom: l.nomeCupom, qtd: l.qtd, un: l.unApp, unit: l.unit, total: l.total, secao: l.secao, acao: 'so', nome: l.nomeNovo })), opc: { soHistorico: true } });
+  const r2 = await api({ acao: 'confirmarCupom', quem: 'Ana', nota: (await api({ acao: 'lerNota', quem: 'Ana', conteudo: tabela })).nota, decisoes: [], opc: { soHistorico: true } });
+  igual([r.ok, r2.ok, /já foi importado/.test(r2.erro)], [true, false, true], 'nota sem chave: a duplicata é recusada pelo dia, mercado e valor (regra de sempre)');
+  r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: colado.replace(ch3.replace(/(\d{4})/g, '$1 ').trim(), ch3.slice(0, 43) + ((Number(ch3[43]) + 1) % 10)) });
+  igual([r.ok, r.nota.chave], [true, ''], '44 dígitos que não fecham o dígito verificador não viram chave');
+  await dev({ cacheApaga: ':nota:' });
+  {
+    // Nota com mais de 300 produtos colada ou salva da página: o corte também é contado, nos dois desenhos.
+    const nome3 = i => 'ABCDEFGHIJ'[i % 10] + 'ABCDEFGHIJ'[Math.floor(i / 10) % 10] + 'ABCDEFGHIJ'[Math.floor(i / 100)];
+    const pagA = 'MERCADO GRANDE LTDA\nCNPJ: 11.222.333/0001-81\n' + Array.from({ length: 307 }, (x, i) => 'PRODUTO ' + nome3(i) + ' (Código: ' + (1000 + i) + ')\nQtde.:1 UN: UN Vl. Unit.: 2,00 \tVl. Total\n2,00\n').join('') + 'Valor a pagar R$:\t614,00\nEmissão: ' + dBr + ' 18:42:10\n';
+    r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: pagA });
+    igual([r.ok, r.nota.linhas.length, r.nota.cortados, r.nota.total], [true, 300, 7, 614], 'página com 307 produtos (rótulos Qtde./UN): 300 lidos, 7 contados como de fora, total da nota inteira');
+    const tabB = 'MERCADO GRANDE\r\nCNPJ 11.222.333/0001-81\r\n' + Array.from({ length: 304 }, (x, i) => (1000 + i) + '\tPRODUTO ' + nome3(i) + '\t1\tUN\t2,00\t2,00\r\n').join('') + '9999\tLINHA QUE NAO FECHA\t2\tUN\t3,00\t99,00\r\nValor total R$ 608,00\r\n';
+    r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: tabB });
+    igual([r.ok, r.nota.linhas.length, r.nota.cortados, r.nota.total], [true, 300, 4, 608], 'tabela com 304 produtos: 300 lidos, 4 de fora (a linha em que a conta não fecha não é contada)');
+    const pag300 = pagA.split('PRODUTO ' + nome3(300))[0] + 'Valor a pagar R$:\t600,00\n';
+    r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: pag300 });
+    igual([r.ok, r.nota.linhas.length, 'cortados' in r.nota], [true, 300, false], 'com 300 produtos exatos nada é cortado e o campo não vem');
+  }
+  await dev({ cacheApaga: ':nota:' });
+  for (let i = 0; i < 60; i++) r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: tabela });
+  const r61 = await api({ acao: 'lerNota', quem: 'Ana', conteudo: tabela });
+  igual([r.ok, r61.ok, r61.codigo, /daqui a uma hora/.test(r61.erro)], [true, false, 'nota', true], 'no máximo 60 leituras de arquivo por hora por casa');
+  await dev({ cacheApaga: ':nota:' });
+  // Arquivo montado para dar trabalho ao leitor: custa o mesmo que uma nota de verdade.
+  {
+    const enche = (p, antes, depois) => (antes || '') + p.repeat(Math.floor(150000 / p.length)) + (depois || '');
+    const ruins = [enche('<!--'), enche('<script>', '</script>'), enche('<'), enche('<det>', '<infNFe>', '</infNFe>'), enche('<det></det>', '<infNFe>', '</infNFe>'), enche('<![CDATA[', '<infNFe>'),
+      enche('<infNFe a'), enche('Qtde.: '), enche('1 '), enche('class= '), enche('PRODUTO 1 UN 1,00 '), '<infNFe><det><prod><xProd>' + enche('<') + '</xProd></prod></det></infNFe>'];
+    const t0 = Date.now(); let certo = true;
+    for (const c of ruins) { r = await api({ acao: 'lerNota', quem: 'Ana', conteudo: c }); if (typeof r.ok !== 'boolean' || (!r.ok && r.codigo !== 'nota')) certo = false; }
+    ok(certo && Date.now() - t0 < 5000, 'doze arquivos de 150.000 letras feitos para travar o leitor são lidos (e recusados) sem demora: ' + (Date.now() - t0) + ' ms ao todo');
+    await dev({ cacheApaga: ':nota:' });
+  }
+
+  // O app enxuga o arquivo antes de mandar: arquivo estragado (que abre e não fecha) não pode travar a tela.
+  {
+    const N = 2000000;
+    const enche = (p, antes, depois) => (antes || '') + p.repeat(Math.floor(N / p.length)) + (depois || '');
+    const ruins = [enche('<a ', '<b>'), enche('<!--', '<b>'), enche('<script ', '<b>'), enche('<imposto>', '<infNFe>'), enche('<dest x', '<infNFe>'), enche('<', '<b>'), enche('<style>', '<b>'), enche('<a class', '<b>'),
+      enche('<imposto></imposto>', '<infNFe>', '</infNFe>'), enche('<Script>x</sCRIPT >', '<b>'), enche('> ', '<infNFe>'), enche('<pag><imposto>', '<infNFe>')];
+    const t0 = Date.now(); let certo = true;
+    for (const c of ruins) { const s = OPS.enxugarNota(c); if (typeof s !== 'string' || s.length > c.length) certo = false; }
+    ok(certo && Date.now() - t0 < 4000, 'enxugarNota (ops.js): doze arquivos estragados de 2.000.000 de letras são enxugados sem demora: ' + (Date.now() - t0) + ' ms ao todo');
+    igual([OPS.enxugarNota('<infNFe><det><prod><xProd>A</xProd></prod><imposto><ICMS>1</ICMS></imposto></det><dest/><nfe:pag a="1"><x/></nfe:pag>\n <total><ICMSTot><vNF>1.00</vNF></ICMSTot></total><Signature>zz</Signature></infNFe>'),
+      OPS.enxugarNota('<html><HEAD><title>x</title></HEAD><body><!-- c --><header id="h">Topo</header><Script type="a">var a = "<p>";</SCRIPT ><p id="x" class="txtTit" style="a">COCA</p><svg><path d="M0"/></svg></body></html>')],
+      ['<infNFe><det><prod><xProd>A</xProd></prod></det><dest/><total><ICMSTot><vNF>1.00</vNF></ICMSTot></total></infNFe>', '<html><body><header>Topo</header><p class="txtTit">COCA</p></body></html>'],
+      'e continua tirando só o que o servidor não lê (impostos, assinatura, pagamento; scripts, cabeçalho, atributos), sem engolir <dest/> nem <header>');
+  }
+
+  secao('Consulta automática que falha: motivo e oferta de importar o arquivo');
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chaveBoa(821), '&sefaz=bloqueio') });
+  igual([r.ok, r.codigo, r.motivo, r.importar, /bloqueou/.test(r.erro), /Importar arquivo da nota/.test(r.erro), typeof r.v], [false, 'erro', 'bloqueio', true, true, true, 'number'], 'a SEFAZ pediu "não sou um robô": erro explicado, motivo "bloqueio" e importar:true');
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chaveBoa(822), '&sefaz=fora') });
+  igual([r.ok, r.codigo, r.motivo, r.importar, /Importar arquivo da nota/.test(r.erro)], [false, 'erro', 'fora', true, true], 'a SEFAZ não respondeu: motivo "fora" e importar:true');
+  const chC = chaveBoa(823, 9);
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chC, 'PENDENTE') });
+  igual([r.ok, r.codigo, r.motivo, r.importar, /contingência/.test(r.erro), /236/.test(r.erro)], [false, 'pendente', 'contingencia', true, true, true], 'nota em contingência que a SEFAZ ainda não tem: continua "pendente" (o app em cache não muda), com motivo "contingencia"');
+  r = await sync('Ana', [], 0);
+  ok(r.estado.pendentes.some(p => p.chave === chC), 'e o cupom fica guardado para tentar depois, como sempre');
+  r = await sync('Ana', [op('descartarPendente', { url: urlDe(chC, 'PENDENTE') })]);
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(chaveBoa(824), 'PENDENTE') });
+  igual([r.codigo, r.motivo, r.importar, /ainda não tem/.test(r.erro)], ['pendente', 'ausente', true, true], 'nota comum que a SEFAZ ainda não tem: motivo "ausente"');
+  r = await sync('Ana', [op('descartarPendente', { url: urlDe(chaveBoa(824), 'PENDENTE') })]);
+  {
+    const dt = new Date(); dt.setMonth(dt.getMonth() - 4);
+    const velha = '26' + String(dt.getFullYear()).slice(2) + String(dt.getMonth() + 1).padStart(2, '0') + '0'.repeat(38);
+    r = await api({ acao: 'lerCupom', quem: 'Ana', url: urlDe(velha, '&sefaz=bloqueio') });
+    igual([r.ok, r.codigo, r.motivo, r.importar, /meses atrás/.test(r.erro), /Importar arquivo da nota/.test(r.erro)], [false, 'velho', 'bloqueio', true, true, true], 'cupom de meses atrás bloqueado: continua "velho", com o motivo e a oferta de importar');
+  }
+  r = await api({ acao: 'lerCupom', quem: 'Ana', url: 'https://exemplo.com/cupom' });
+  igual([r.codigo, 'motivo' in r, 'importar' in r], ['erro', false, false], 'link que não é da SEFAZ: erro do link, sem motivo nem oferta de importar');
+  r = await api({ acao: 'verificarPendentes', quem: 'Ana' });
+  ok(r.ok === true, 'verificarPendentes segue funcionando');
+}
+
 (async () => {
   let servidor;
   try {
@@ -1704,6 +2015,7 @@ async function testeMigracao() {
     servidor.p.removeAllListeners('exit');
     await testes(servidor);
     await testesCasas();
+    await testesNovidades();
     await testeMigracao();
   } catch (err) {
     falhou++;
